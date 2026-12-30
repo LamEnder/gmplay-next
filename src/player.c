@@ -32,6 +32,7 @@ typedef struct {
     Canvas cv;
     Rect vr;               // video rect on the canvas
     Audio *au;             // NULL = no sound
+    bool kdc;              // kdc drives the panel: overdrive (FBInk only) doesn't apply
     bool sound_waits;       // see start_clock
     double t_sound;
     Scaler sc;             // fast luma->fb path
@@ -126,11 +127,11 @@ typedef struct {
     Rect bottom, t_cur, t_len, bar, bar_hit, btn[NBTN];
 } Layout;
 
-static Layout layout(int w, int h) {
+static Layout layout(int w, int h, bool od) {
     Layout L;
     L.top = (Rect){ 0, 0, w, 120 };
     L.close = (Rect){ w - 120, 0, 120, 120 };
-    L.od = (Rect){ w - 120 - 200, 18, 180, 84 };
+    L.od = od ? (Rect){ w - 120 - 200, 18, 180, 84 } : (Rect){ w - 120, 0, 0, 0 };
     L.title = (Rect){ 36, 0, L.od.x - 60, 120 };
     int by = h - 300;
     L.bottom = (Rect){ 0, by, w, 300 };
@@ -145,14 +146,14 @@ static Layout layout(int w, int h) {
 
 static void draw_overlay(Video *v, const char *name, bool has_prev, bool has_next) {
     const Canvas *c = &v->cv;
-    Layout L = layout(c->w, c->h);
+    Layout L = layout(c->w, c->h, !v->kdc);
     char cur[32], len[32];
 
     ui_fill(c, L.top, WHITE);
     ui_fill(c, (Rect){ 0, L.top.h - 3, c->w, 3 }, BLACK);
     ui_text_in(c, &font_large, L.title, name, 0, BLACK);
     static const char *const od_label[] = { "OD: off", "OD: on", "OD: max" };
-    ui_button(c, L.od, 0, od_label[opt.overdrive]);
+    if (!v->kdc) ui_button(c, L.od, 0, od_label[opt.overdrive]);
     ui_icon(c, L.close, ICON_CLOSE, BLACK);
 
     ui_fill(c, L.bottom, WHITE);
@@ -196,12 +197,12 @@ static PlayResult pause_ui(App *app, Video *v, const char *name, bool has_prev, 
         mode = PRESENT_UI;
 
         int fx, fy, x, y;
-        Layout L = layout(v->cv.w, v->cv.h);
+        Layout L = layout(v->cv.w, v->cv.h, !v->kdc);
         for (;;) {
             if (!input_tap(-1, &fx, &fy)) return PL_CLOSE;   // only returns false on SIGTERM etc.
             canvas_from_fb(&v->cv, fx, fy, &x, &y);
             if (rect_hit(L.close, x, y)) return PL_CLOSE;
-            if (rect_hit(L.od, x, y)) { opt.overdrive = (opt.overdrive + 1) % 3; break; }   // off -> on -> max
+            if (!v->kdc && rect_hit(L.od, x, y)) { opt.overdrive = (opt.overdrive + 1) % 3; break; }   // off -> on -> max
             if (has_prev && rect_hit(L.btn[B_PREV], x, y)) return PL_PREV;
             if (has_next && rect_hit(L.btn[B_NEXT], x, y)) return PL_NEXT;
             if (rect_hit(L.btn[B_BACK], x, y)) { seek_to(v, v->pos - 10); break; }
@@ -412,6 +413,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
     // Optional kdc output (-K): owns the panel while video plays; closed for
     // the pause overlay (FBInk) and reopened on resume.
     KdcOut *ko = opt.kdc_preset ? kdcout_open(scr, opt.kdc_preset, opt.gray, opt.verbose) : NULL;
+    v.kdc = ko != NULL;
 
     Trace *tr = opt.verbose ? calloc(1, sizeof *tr) : NULL;
     PlayResult res = PL_END;
@@ -429,6 +431,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
             PlayResult r = pause_ui(app, &v, name, has_prev, has_next);
             if (r != PL_CONTINUE) { res = r; break; }
             if (opt.kdc_preset) ko = kdcout_open(scr, opt.kdc_preset, opt.gray, opt.verbose);
+            v.kdc = ko != NULL;
             // Resume from the frame on screen; the sound was behind it.
             start_clock(&v, &t0, v.pos - early);
             last_show = last_start = last_clean = now_sec();
@@ -459,7 +462,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
         // been static too long), or if it would exceed the -f cap.
         t = now_sec();
         double m = media_time(&v, &t0), wait = due - m;
-        double cap = opt.max_fps > 0 ? opt.max_fps : opt.overdrive == OD_ON ? OD_ON_FPS : 0;
+        double cap = opt.max_fps > 0 ? opt.max_fps : opt.overdrive == OD_ON && !ko ? OD_ON_FPS : 0;
         bool late = m > due + v.dur && t - last_show < 0.5;
         // cap: time between the starts of shown frames, with half a frame of
         // slack so e.g. 8 fps of 30 fps video isn't rounded down to 7.5

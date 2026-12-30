@@ -12,7 +12,7 @@
 
 GMPLAY_DIR=/mnt/us/gmplay
 VIDEO_DIR=/mnt/us/videos
-OPTS=""   # e.g. "-g" grayscale, "-c 30" de-ghost every 30s, "-o" overdrive ("-O" max), "-f 8" fps cap,
+OPTS=""   # e.g. "-g" grayscale, "-c 30" de-ghost every 30s, "-o" overdrive ("-O" max; both unused with KDC_PRESET), "-f 8" fps cap,
           #      "-m" mute, "-a 250" audio delay in ms if sound and picture are out of sync
 
 # kdc (per-pixel pulse drive, faster video): name of a preset in $KDC_DIR,

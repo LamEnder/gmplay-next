@@ -134,6 +134,7 @@ static void usage(const char *argv0) {
         "  -o              overdrive: start the next frame while the panel is still\n"
         "                  refreshing, capped at 10 fps - smoother, occasional glitches\n"
         "  -O              max overdrive: uncapped - highest fps, frequent glitches\n"
+        "                  (-o and -O have no effect while -K is in use)\n"
         "  -f FPS          cap displayed frames per second (overrides -o's 10 fps cap)\n"
         "  -m              mute (no audio)\n"
         "  -a MS           audio output delay to compensate for, e.g. Bluetooth (default 150)\n"

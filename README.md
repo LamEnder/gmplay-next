@@ -47,7 +47,7 @@ tools/kindle-transcode.sh -c mpeg4 my-video.mkv      # lightest on the Kindle's 
 
 | Option | Default | Effect |
 |---|---|---|
-| `-f FPS` | 12 | Frame rate. Sources that are already slower keep theirs. |
+| `-f FPS` | 12 | Frame rate. Use 24 for kdc's [overlapped mode](#kdc-per-pixel-drive). Sources that are already slower keep theirs. |
 | `-H PIXELS` | 360 | Height. Smaller sources are not upscaled. |
 | `-c CODEC` | `h264` | `h264`, or `mpeg4` (easiest to decode, files ~1/3 bigger). |
 | `-q N` | 22 / 4 | Quality: x264 CRF for `h264`, qscale for `mpeg4`. Lower = better and bigger. |
@@ -80,7 +80,7 @@ downmixed the default way (8.6 dB SI-SDR as heard); with these steps it peaks at
 
 | Part | Why |
 |---|---|
-| `fps=12` | **The biggest saving.** The screen shows at most ~11 frames/s (5 with plain refreshes), so higher frame rates are decoded only to be thrown away. A 60 fps source at 60 fps costs over 4× the CPU. |
+| `fps=12` | **The biggest saving.** Without kdc's [overlapped mode](#kdc-per-pixel-drive) (use 24 for that) the screen shows at most ~11 frames/s (5 with plain refreshes), so higher frame rates are decoded only to be thrown away. A 60 fps source at 60 fps costs over 4× the CPU. |
 | `scale=-2:360` | 360 pixels tall, width to match. 480p already costs ~65% more CPU; the screen dithers the picture anyway. |
 | `format=gray,format=yuv420p` | Drops the color (the Kindle is grayscale) but keeps a standard 8-bit format. Saves a little decode time, and the bits go into detail instead of color. Also avoids 10-bit output, which some FFmpeg builds produce and which decodes much more slowly. |
 | `-c:v libx264 -preset slow -crf 22` | H.264 at good quality and a small size. Raise `-crf` (e.g. 26) for smaller files. |
@@ -194,7 +194,7 @@ Landscape videos are rotated to fill the screen. Hold the Kindle sideways.
 | Control | Action |
 |---|---|
 | **X** (top right) | Close the video, back to the browser |
-| **OD: off / on / max** (top) | Cycle the overdrive mode (see [Performance](#performance)) |
+| **OD: off / on / max** (top) | Cycle the overdrive mode (see [Performance](#performance)). Not shown while kdc is in use. |
 | Seek bar | Tap anywhere on it to jump to that point |
 | **⏮ / ⏭** | Previous / next video in the list |
 | **-10s / +10s** | Skip back / forward 10 seconds |
@@ -234,8 +234,8 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-r auto\|on\|off` | Rotate landscape video 90° to fill a portrait screen. Default `auto`. |
 | `-g` | 16-level grayscale video instead of black and white. Slower screen refresh. |
 | `-c SECS` | Full flashing refresh every SECS seconds to clear ghosting. Off by default. |
-| `-o` | Overdrive "on": capped at 10 fps. |
-| `-O` | Overdrive "max": uncapped. |
+| `-o` | Overdrive "on": capped at 10 fps. No effect with kdc (`-K`). |
+| `-O` | Overdrive "max": uncapped. No effect with kdc (`-K`). |
 | `-f FPS` | Cap frames shown per second. Overrides the 10 fps cap of `-o`. |
 | `-m` | Mute. |
 | `-a MS` | Audio output delay to compensate for (Bluetooth). Default 150. |
@@ -287,6 +287,11 @@ sound; it never slows the sound down.
 Glitches happen where a refresh is overtaken by the next one. Pick a different
 cap with `-o -f N`.
 
+Overdrive is for the normal (FBInk) screen refresh. With [kdc](#kdc-per-pixel-drive)
+it does nothing: kdc never makes gmplay wait, and its overlapped mode does the same
+job without glitches. If kdc can't start, gmplay falls back to FBInk and overdrive
+works again.
+
 ### kdc (per-pixel drive)
 
 With `-K`, video goes through **kdc**, a per-pixel pulse-drive controller
@@ -309,9 +314,17 @@ On a PW4 (Bad Apple, 30 s):
 > [kdc README](https://github.com/LamEnder/kindle-kdc) before enabling it.
 
 **Overlapped mode** (`-K split` or `-K a2`, black/white only) is newer and
-faster: it starts the next update while earlier ones are still running. In
-kdc's own full-screen test scene on the same PW4 it shows about 23 new frames/s;
-it has not been measured with video in gmplay yet.
+faster: it starts the next update while earlier ones are still running, so it needs
+more than 12 fps from the file: transcode with `-f 24`. `a2` on the same PW4,
+15-17 °C, normal CPU speed:
+
+| Video | Frames dropped |
+|---|---|
+| Robin & Kafka teaser, 24 fps, first 54 s | 0.7% |
+| Endfield trailer, 24 fps, first 39 s | 3% |
+| Bad Apple, 30 fps, first 57 s | 6% (24.7 fps shown) |
+
+Fast motion still smears: a pixel takes about 0.2 s to change at 16 °C.
 
 | `KDC_PRESET` | Waveform | |
 |---|---|---|
