@@ -17,6 +17,7 @@ typedef struct KdcOut KdcOut;
 // NULL on failure (reason printed); the caller falls back to FBInk.
 KdcOut *kdcout_open(const Screen *s, const char *preset, bool gray, bool verbose);
 void kdcout_close(KdcOut *o, bool verbose);
+void kdcout_crash(void);     // from a crash handler: undoes -w
 
 // Frame buffer in fb orientation (width = s->w, *stride bytes per row).
 // All buffers start white; only ever draw inside the same video rect.

@@ -22,6 +22,7 @@
 
 #include "browser.h"
 #include "input.h"
+#include "kdcout.h"
 #include "player.h"
 #include "sys.h"
 #include "ui.h"
@@ -43,6 +44,7 @@ static void on_signal(int sig) { (void)sig; g_stop = 1; }
 // device isn't left unresponsive, then die normally.
 static void on_crash(int sig) {
     input_release();
+    kdcout_crash();
     sys_thaw_ui();
     signal(sig, SIG_DFL);
     raise(sig);
@@ -149,6 +151,8 @@ static void usage(const char *argv0) {
         "                  clear (sharp, and finer dots without a visible grid)\n"
         "  -z PERCENT      picture size, 50 to 100 (default). Smaller pictures update\n"
         "                  faster: with -K a2, 90 is about what 30 fps needs\n"
+        "  -w CELSIUS      with -K a2: change dots on a cool panel (12 C and up) as fast\n"
+        "                  as at this temperature, 15 to 24: less smear; 21 is tested\n"
         "  -T              touch test\n"
         "  -v              verbose\n", argv0);
 }
@@ -156,7 +160,7 @@ static void usage(const char *argv0) {
 int main(int argc, char **argv) {
     bool touch = false;
     int ch;
-    while ((ch = getopt(argc, argv, "r:gc:oOf:ma:STK:p:z:vh")) != -1) {
+    while ((ch = getopt(argc, argv, "r:gc:oOf:ma:STK:p:z:w:vh")) != -1) {
         switch (ch) {
         case 'r':
             if (!strcmp(optarg, "auto")) opt.rotate = ROT_AUTO;
@@ -183,6 +187,10 @@ int main(int argc, char **argv) {
         case 'z':
             opt.size = atoi(optarg);
             if (opt.size < 50 || opt.size > 100) { usage(argv[0]); return 2; }
+            break;
+        case 'w':
+            opt.warm = atoi(optarg);
+            if (opt.warm < 15 || opt.warm > 24) { usage(argv[0]); return 2; }
             break;
         case 'v': opt.verbose = true; break;
         default: usage(argv[0]); return ch == 'h' ? 0 : 2;

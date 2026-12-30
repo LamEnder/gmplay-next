@@ -36,6 +36,7 @@ KdcOut *kdcout_open(const Screen *s, const char *preset, bool gray, bool verbose
     c.stream_repaint_ms = a2 && !plain ? 2500 : 0;   // even out outlines left in black
     if (stream && gray) fprintf(stderr, "gmplay: kdc %s is black/white only, ignoring -g\n", preset);
     c.stream_fine_dither = opt.picture == 2;
+    c.stream_warm_c = a2 ? opt.warm : 0;
     c.gray_dither = 1;          // video: dither between the 4 shades
     c.verbose = verbose;
     kdc_t *k = NULL;
@@ -57,6 +58,8 @@ KdcOut *kdcout_open(const Screen *s, const char *preset, bool gray, bool verbose
     o->rows = stream;
     return o;
 }
+
+void kdcout_crash(void) { kdc_crash_restore(); }
 
 void kdcout_close(KdcOut *o, bool verbose) {
     if (!o) return;
@@ -81,8 +84,9 @@ void kdcout_close(KdcOut *o, bool verbose) {
         kdc_stats_t st;
         kdc_get_stats(o->k, &st);
         if (st.stream_pieces)
-            fprintf(stderr, "gmplay: kdc: %llu updates, %llu black repaints, %d C\n", (unsigned long long)st.updates,
-                    (unsigned long long)st.repaints, st.temperature_c);
+            fprintf(stderr, "gmplay: kdc: %llu updates, %llu black repaints, %d C, driven as at %d C (%d steps)\n",
+                    (unsigned long long)st.updates, (unsigned long long)st.repaints, st.temperature_c,
+                    st.drive_temperature_c, st.pulse_frames);
     }
     // What the panel made of the frames; "dropped" in the player's own line
     // only counts those that never got here.
@@ -162,6 +166,7 @@ KdcOut *kdcout_open(const Screen *s, const char *preset, bool gray, bool verbose
     return NULL;
 }
 void kdcout_close(KdcOut *o, bool verbose) { (void)o; (void)verbose; }
+void kdcout_crash(void) {}
 uint8_t *kdcout_begin(KdcOut *o, int *stride) { (void)o; *stride = 0; return NULL; }
 bool kdcout_rows(const KdcOut *o) { (void)o; return false; }
 void kdcout_draw(KdcOut *o, Scaler *sc, const uint8_t *src, bool limited) { (void)o; (void)sc; (void)src; (void)limited; }

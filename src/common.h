@@ -24,6 +24,7 @@ typedef struct {
     double av_delay;    // extra output latency to compensate (Bluetooth), secs
     int picture;        // -p with kdc a2/split: 0 = plain, 1 = sharpened, 2 = and finer dots
     int size;           // -z: picture size in percent of the largest that fits
+    int warm;           // -w: with -K a2, drive a cool panel as if it had this temperature, 0 = off
     const char *kdc_preset;   // -K: play video through kdc with this preset (NULL = FBInk)
     bool verbose;
 } Options;

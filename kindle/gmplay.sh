@@ -67,8 +67,13 @@ if [ -n "$KDC_PRESET" ] && [ -x "$KDC_DIR/kdc-pulse.sh" ] && { [ "$KDC_PRESET" =
         fi
         # If it crashed, the Kindle must not go on thinking that sound is playing
         # (it would never let Bluetooth sleep).
-        nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS $KOPT "$VIDEO_DIR" ||
+        nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS $KOPT "$VIDEO_DIR" || {
             dbus-send --system --type=signal /default com.lab126.playermgr.playermgrPlaybackStopped
+            # Nor on using -w's temperature: 4096 = the measured one.
+            for t in /sys/devices/soc0/soc/*/*.epdc/temperature_override; do
+                [ -w "$t" ] && echo 4096 > "$t"
+            done
+        }
         [ -n "$INSTALLED" ] && "$KDC_DIR/kdc-pulse.sh" restore
         "$KDC_DIR/kdc-session.sh" resume
     ) > "$GMPLAY_DIR/gmplay.log" 2>&1 &

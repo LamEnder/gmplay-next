@@ -246,6 +246,7 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or `split` / `a2` for its overlapped mode. All but `a2` need the pulse waveform installed; falls back to FBInk otherwise. |
 | `-p PICTURE` | With `-K a2` or `split`: `plain` (default), `sharp` (more detail) or `clear` (sharp, with finer dots and no visible grid; slightly more smear). |
 | `-z PERCENT` | Picture size, 50 to 100 (default). A smaller picture updates faster: on the PW4 with `-K a2`, a full-size 16:9 video takes the display driver about as long per update as a 30 fps frame lasts, so 30 fps needs about 90. |
+| `-w CELSIUS` | With `-K a2`: on a cool panel (12 °C and up), change dots as fast as at this temperature (15 to 24). Less smear, but too fast a change could look washed out; `21` looked best on a PW4 at 14 °C. Off by default. |
 | `-T` | Touch test: draws a dot wherever you tap. |
 | `-v` | Verbose: device info, file info and timing statistics. |
 
