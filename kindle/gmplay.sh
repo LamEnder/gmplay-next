@@ -34,6 +34,17 @@ mkdir -p "$VIDEO_DIR"
 if [ -n "$KDC_PRESET" ] && [ -x "$KDC_DIR/kdc-pulse.sh" ] && { [ "$KDC_PRESET" = split ] || [ "$KDC_PRESET" = a2 ] || [ "$KDC_PRESET" = a2-plain ] || [ -f "$KDC_DIR/$KDC_PRESET" ]; }; then
     # Detach so the library UI isn't left waiting on us.
     (
+        # The launcher hands back to the home screen as this starts, and the home
+        # screen then asks the status bar and cvm for things. If they are paused
+        # by then it hangs and the Kindle reports an application error, so wait
+        # until it is done (normally about a second).
+        sleep 3
+        for i in 1 2 3 4; do
+            case "$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)" in
+                *shell_integration*) sleep 1 ;;
+                *) break ;;
+            esac
+        done
         # Keep the UI paused across install -> play -> restore: the waveform
         # reload must not race with UI refreshes.
         "$KDC_DIR/kdc-session.sh" pause
