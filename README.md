@@ -259,7 +259,7 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or in its [overlapped mode](#overlapped-mode-30-fps) with `a2`, `a2-plain` or `split`. All but `a2` and `a2-plain` need the pulse waveform installed; falls back to FBInk otherwise. |
 | `-p PICTURE` | With `-K a2` or `split`: `plain` (default), `sharp` (more detail) or `clear` (sharp, with finer dots and no visible grid; slightly more smear). |
 | `-z PERCENT` | Picture size, 50 to 100 (default). A smaller picture updates faster: on the PW4 with `-K a2`, a full-size 16:9 video takes the display driver about as long per update as a 30 fps frame lasts, so 30 fps needs about 90. |
-| `-w CELSIUS` | With `-K a2`: on a cool panel (12 °C and up), change dots as fast as at this temperature (15 to 24). Less smear, but too fast a change could look washed out; `21` looked best on a PW4 at 14 °C. Off by default. |
+| `-w CELSIUS` | With `-K a2`: override the display controller's temperature compensation. By default it makes each update longer the lower the panel's temperature is; with this, updates are as short as at CELSIUS (15 to 24). Less smear, but too short an update could look washed out; `21` looked best on a PW4. Used from 12 °C up to CELSIUS, no effect outside that. Off by default. |
 | `-T` | Touch test: draws a dot wherever you tap. |
 | `-v` | Verbose: device info, file info and timing statistics. |
 
@@ -347,7 +347,7 @@ always uses FBInk: kdc is closed while it shows. The kdc tools and presets are i
 
 It starts the next update while earlier ones are still running, so the panel can
 follow a 30 fps video although each pixel takes longer than a frame to change.
-These settings in `documents/gmplay.sh` worked best on a PW4 in a cool room:
+These settings in `documents/gmplay.sh` worked best on a PW4:
 
 ```sh
 OPTS="-p clear -z 90 -w 21"
@@ -356,8 +356,9 @@ KDC_PRESET="a2"
 
 - `-p clear`: more detail, with fine dots.
 - `-z 90`: a slightly smaller picture, which 30 fps needs.
-- `-w 21`: less smear when the panel is below 21 °C. Leave it out if the picture
-  looks washed out.
+- `-w 21`: less smear. By default the display controller makes updates longer as the
+  panel's temperature drops; this overrides that and keeps them as short as at 21 °C.
+  Leave it out if the picture looks washed out.
 
 Use files from `kindle-transcode.sh` with its default settings. Measured like this on
 a PW4, with Bluetooth sound and the panel at 14-15 °C, 640×360 H.264:
@@ -509,7 +510,7 @@ file is committed, so normal builds don't need Pillow.
 | No sound | Connect Bluetooth headphones in the Kindle settings before starting gmplay. `-v` prints "no audio output connected" if none is found. |
 | Sound and picture out of sync | Adjust `-a` (default 150 ms). |
 | Ghosting (faint traces of earlier frames) | Use `-c 30` for a cleaning refresh every 30 seconds. |
-| Smear behind fast motion in overlapped mode | Partly the panel's limit. In a cool room, `-w 21` shortens it. |
+| Smear behind fast motion in overlapped mode | Partly the panel's limit. `-w 21` keeps the controller from making updates longer at lower temperatures, which shortens it. |
 | 30 fps video is choppy, about 5 to 10 fps | The overlapped mode is off: see [how to turn it on](#overlapped-mode-30-fps), or transcode with `-f 12`. |
 | The Kindle freezes | Hold the power button for about 40 seconds until it restarts. Keep `/mnt/us/gmplay/gmplay.log` from before you open gmplay again if you want to report it. |
 | Glitches with overdrive | Use `-o` instead of `-O`, or a lower cap such as `-o -f 6`. |

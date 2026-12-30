@@ -151,8 +151,9 @@ static void usage(const char *argv0) {
         "                  clear (sharp, and finer dots without a visible grid)\n"
         "  -z PERCENT      picture size, 50 to 100 (default). Smaller pictures update\n"
         "                  faster: with -K a2, 90 is about what 30 fps needs\n"
-        "  -w CELSIUS      with -K a2: change dots on a cool panel (12 C and up) as fast\n"
-        "                  as at this temperature, 15 to 24: less smear; 21 is tested\n"
+        "  -w CELSIUS      with -K a2: keep updates as short as at this temperature, 15\n"
+        "                  to 24, instead of longer the lower the panel's is: less\n"
+        "                  smear; 21 is tested\n"
         "  -T              touch test\n"
         "  -v              verbose\n", argv0);
 }
