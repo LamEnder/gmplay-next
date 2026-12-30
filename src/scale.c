@@ -272,7 +272,19 @@ void scaler_rows(Scaler *sc, const uint8_t *src, ScalerRows *put, void *arg) {
     }
 }
 
-void scaler_sharpen(uint8_t *dst, const uint8_t *src, int w, int h, int ls) {
+// Any other strength. Plain C that the compiler vectorizes; 16 bits suffice:
+// |4c - neighbours| <= 1020, times 32 is 32640.
+static void sharpen_row(uint8_t *restrict dst, const uint8_t *restrict src, int w, int ls, int amount) {
+    const uint8_t *u = src - ls, *d = src + ls;
+    const int16_t k = (int16_t)amount;
+    for (int x = 1; x < w - 1; x++) {
+        int16_t e = (int16_t)((int16_t)(4 * src[x] - src[x - 1] - src[x + 1] - u[x] - d[x]) * k);
+        int16_t v = (int16_t)(src[x] + ((e + 32) >> 6));
+        dst[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+}
+
+void scaler_sharpen(uint8_t *dst, const uint8_t *src, int w, int h, int ls, int amount) {
     for (int y = 0; y < h; y++, src += ls, dst += ls) {
         if (!y || y == h - 1 || w < 3) {
             memcpy(dst, src, (size_t)w);
@@ -281,6 +293,10 @@ void scaler_sharpen(uint8_t *dst, const uint8_t *src, int w, int h, int ls) {
         int x = 1;
         dst[0] = src[0];
         dst[w - 1] = src[w - 1];
+        if (amount != 16) {
+            sharpen_row(dst, src, w, ls, amount);
+            continue;
+        }
 #ifdef __ARM_NEON
         for (; x + 16 < w; x += 16) {
             __builtin_prefetch(src + x + 2 * ls + 32);

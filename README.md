@@ -257,7 +257,9 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-a MS` | Audio output delay to compensate for (Bluetooth). Default 150. |
 | `-S` | Use the slower generic scaler (for troubleshooting). |
 | `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or in its [overlapped mode](#overlapped-mode-30-fps) with `a2`, `a2-plain` or `split`. All but `a2` and `a2-plain` need the pulse waveform installed; falls back to FBInk otherwise. |
-| `-p PICTURE` | With `-K a2` or `split`: `plain` (default), `sharp` (more detail) or `clear` (sharp, with finer dots and no visible grid; slightly more smear). |
+| `-p PICTURE` | With `-K a2` or `split`: `plain` (default), `sharp` (more detail) or `clear` (sharper still, with more depth, finer dots and no visible grid; slightly more smear). |
+| `-d PERCENT` | With `-K a2` or `split`: depth of the picture, 100 (none) to 220. Darkens midtones and shadows, which otherwise come out too bright. Default 125 with `-p clear`, else 100. |
+| `-s PERCENT` | With `-K a2` or `split`: sharpness of the picture, 0 (none) to 200, in steps of about 6. Default 200 with `-p clear`, 100 with `sharp`, 0 with `plain`. |
 | `-z PERCENT` | Picture size, 50 to 100 (default). A smaller picture updates faster: on the PW4 with `-K a2`, a full-size 16:9 video takes the display driver about as long per update as a 30 fps frame lasts, so 30 fps needs about 90. |
 | `-w CELSIUS` | With `-K a2`: override the display controller's temperature compensation. By default it makes each update longer the lower the panel's temperature is; with this, updates are as short as at CELSIUS (15 to 24). Less smear, but too short an update could look washed out; `21` looked best on a PW4. Used from 12 °C up to CELSIUS, no effect outside that. Off by default. |
 | `-T` | Touch test: draws a dot wherever you tap. |
@@ -354,7 +356,7 @@ OPTS="-p clear -z 90 -w 21"
 KDC_PRESET="a2"
 ```
 
-- `-p clear`: more detail, with fine dots.
+- `-p clear`: more detail and depth, with fine dots.
 - `-z 90`: a slightly smaller picture, which 30 fps needs.
 - `-w 21`: less smear. By default the display controller makes updates longer as the
   panel's temperature drops; this overrides that and keeps them as short as at 21 °C.

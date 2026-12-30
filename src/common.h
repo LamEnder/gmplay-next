@@ -23,6 +23,8 @@ typedef struct {
     bool slow_scale;    // force the swscale path (for comparison)
     double av_delay;    // extra output latency to compensate (Bluetooth), secs
     int picture;        // -p with kdc a2/split: 0 = plain, 1 = sharpened, 2 = and finer dots
+    int depth;          // -d: tone curve of kdc's dots in percent, 0 = as -p says
+    int sharp;          // -s: sharpening of kdc's picture in percent, < 0 = as -p says
     int size;           // -z: picture size in percent of the largest that fits
     int warm;           // -w: with -K a2, overrides the panel temperature that sets the update length, 0 = off
     const char *kdc_preset;   // -K: play video through kdc with this preset (NULL = FBInk)

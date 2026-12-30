@@ -36,6 +36,7 @@ KdcOut *kdcout_open(const Screen *s, const char *preset, bool gray, bool verbose
     c.stream_repaint_ms = a2 && !plain ? 2500 : 0;   // even out outlines left in black
     if (stream && gray) fprintf(stderr, "gmplay: kdc %s is black/white only, ignoring -g\n", preset);
     c.stream_fine_dither = opt.picture == 2;
+    c.stream_tone = (opt.depth ? opt.depth : opt.picture == 2 ? 125 : 100) / 100.0;
     c.stream_warm_c = a2 ? opt.warm : 0;
     c.gray_dither = 1;          // video: dither between the 4 shades
     c.verbose = verbose;
@@ -124,13 +125,14 @@ static void put_rows(void *arg, int y, int n, const uint8_t *a, const uint8_t *b
 void kdcout_draw(KdcOut *o, Scaler *sc, const uint8_t *src, bool limited) {
     kdc_rect_t r = { sc->fr.x, sc->fr.y, sc->fr.w, sc->fr.h };
     size_t n = (size_t)sc->ls * (size_t)sc->sh;
-    if (opt.picture && o->nsharp < n) {
+    int percent = opt.sharp >= 0 ? opt.sharp : opt.picture == 2 ? 200 : opt.picture ? 100 : 0, amount = (percent * 16 + 50) / 100;
+    if (amount && o->nsharp < n) {
         free(o->sharp);
         o->sharp = malloc(n);
         o->nsharp = o->sharp ? n : 0;
     }
-    if (opt.picture && o->sharp) {
-        scaler_sharpen(o->sharp, src, sc->sw, sc->sh, sc->ls);
+    if (amount && o->sharp) {
+        scaler_sharpen(o->sharp, src, sc->sw, sc->sh, sc->ls, amount);
         src = o->sharp;
     }
     if (kdc_rows_begin(o->k, &r, limited) == KDC_OK) scaler_rows(sc, src, put_rows, o->k);

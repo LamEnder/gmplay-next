@@ -32,17 +32,18 @@ static void put(void *arg, int y, int n, const uint8_t *a, const uint8_t *b, con
 // Against the plain formula; the vector code on ARM must agree everywhere.
 static int test_sharpen(void) {
     int bad = 0;
-    for (int t = 0; t < 200; t++) {
+    for (int t = 0; t < 32 * 60; t++) {
+        int k = t % 32 + 1;
         int w = 1 + rand() % 90, h = 1 + rand() % 9, ls = w + rand() % 20;
         uint8_t *a = malloc((size_t)(ls * h)), *b = malloc((size_t)(ls * h));
-        for (int i = 0; i < ls * h; i++) a[i] = (uint8_t)(t & 1 ? rand() : (rand() & 1) * 255), b[i] = 7;
-        scaler_sharpen(b, a, w, h, ls);
+        for (int i = 0; i < ls * h; i++) a[i] = (uint8_t)(t & 32 ? rand() : (rand() & 1) * 255), b[i] = 7;
+        scaler_sharpen(b, a, w, h, ls, k);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < ls; x++) {
                 const uint8_t *p = a + y * ls + x;
                 int e = *p;
                 if (x >= w) { bad += b[y * ls + x] != 7 && y == h - 1; continue; }
-                if (x && y && x < w - 1 && y < h - 1) e = (int)floor((8 * p[0] - p[-1] - p[1] - p[-ls] - p[ls] + 2) / 4.0);
+                if (x && y && x < w - 1 && y < h - 1) e = p[0] + (int)floor(((4 * p[0] - p[-1] - p[1] - p[-ls] - p[ls]) * k + 32) / 64.0);
                 bad += b[y * ls + x] != (e < 0 ? 0 : e > 255 ? 255 : e);
             }
         free(a); free(b);

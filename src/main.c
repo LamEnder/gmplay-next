@@ -29,7 +29,7 @@
 
 #define DEFAULT_DIR "/mnt/us/videos"
 
-Options opt = { .rotate = ROT_AUTO, .av_delay = 0.15, .size = 100 };
+Options opt = { .rotate = ROT_AUTO, .av_delay = 0.15, .sharp = -1, .size = 100 };
 volatile sig_atomic_t g_stop;
 
 double now_sec(void) {
@@ -148,7 +148,11 @@ static void usage(const char *argv0) {
         "  -K split        the same with small motion in pieces; leaves artifacts in\n"
         "                  video (needs 'kdc-pulse.sh install 2')\n"
         "  -p PICTURE      with -K a2 or split: plain (default), sharp (more detail) or\n"
-        "                  clear (sharp, and finer dots without a visible grid)\n"
+        "                  clear (sharper, finer dots without a visible grid, more depth)\n"
+        "  -d PERCENT      depth of the -K a2 picture, 100 (none) to 220: darkens\n"
+        "                  midtones and shadows (default 125 with -p clear, else 100)\n"
+        "  -s PERCENT      sharpness of the -K a2 picture, 0 (none) to 200 (default 200\n"
+        "                  with -p clear, 100 with sharp, 0 with plain)\n"
         "  -z PERCENT      picture size, 50 to 100 (default). Smaller pictures update\n"
         "                  faster: with -K a2, 90 is about what 30 fps needs\n"
         "  -w CELSIUS      with -K a2: keep updates as short as at this temperature, 15\n"
@@ -161,7 +165,7 @@ static void usage(const char *argv0) {
 int main(int argc, char **argv) {
     bool touch = false;
     int ch;
-    while ((ch = getopt(argc, argv, "r:gc:oOf:ma:STK:p:z:w:vh")) != -1) {
+    while ((ch = getopt(argc, argv, "r:gc:oOf:ma:STK:p:d:s:z:w:vh")) != -1) {
         switch (ch) {
         case 'r':
             if (!strcmp(optarg, "auto")) opt.rotate = ROT_AUTO;
@@ -185,6 +189,17 @@ int main(int argc, char **argv) {
             else if (!strcmp(optarg, "clear")) opt.picture = 2;
             else { usage(argv[0]); return 2; }
             break;
+        case 'd':
+            opt.depth = atoi(optarg);
+            if (opt.depth < 100 || opt.depth > 220) { usage(argv[0]); return 2; }
+            break;
+        case 's': {
+            char *end;
+            long v = strtol(optarg, &end, 10);
+            if (end == optarg || *end || v < 0 || v > 200) { usage(argv[0]); return 2; }
+            opt.sharp = (int)v;
+            break;
+        }
         case 'z':
             opt.size = atoi(optarg);
             if (opt.size < 50 || opt.size > 100) { usage(argv[0]); return 2; }

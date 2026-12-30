@@ -51,7 +51,8 @@ void scaler_rows(Scaler *sc, const uint8_t *src, ScalerRows *put, void *arg);
 
 // c + (4c - left - right - up - down) / 4, edges copied: brings back the detail
 // that enlarging a small picture softens. dst has the same linesize.
-void scaler_sharpen(uint8_t *dst, const uint8_t *src, int w, int h, int ls);
+// amount: sixteenths of the usual strength, 1 to 32; 16 = the usual one.
+void scaler_sharpen(uint8_t *dst, const uint8_t *src, int w, int h, int ls, int amount);
 
 // Draw into the framebuffer (caller waits for/refreshes the screen).
 void scaler_draw(Scaler *sc, Screen *s, const uint8_t *src, int ls);
