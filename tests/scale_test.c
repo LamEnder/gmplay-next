@@ -21,7 +21,57 @@ static double ref(const uint8_t *src, int ls, int sw, int sh, int dw, int dh, in
     double v = (src[y0*ls+x0]*(1-fx) + src[y0*ls+x1]*fx)*(1-fy) + (src[y1*ls+x0]*(1-fx) + src[y1*ls+x1]*fx)*fy;
     return lim ? (v - 16) * 255 / 219 : v;
 }
+typedef struct { uint8_t *fb; int stride, last, bad; Rect f; } Rows;
+static void put(void *arg, int y, int n, const uint8_t *a, const uint8_t *b, const uint8_t *w) {
+    Rows *r = arg;
+    if (n < 1 || y != r->last || y + n > r->f.y + r->f.h) r->bad++;   // in order, no gaps
+    r->last = y + n;
+    for (int i = 0; i < n; i++) for (int x = 0; x < r->f.w; x++)
+        if (((a[x] * (256 - w[i]) + b[x] * w[i] + 128) >> 8) != r->fb[(size_t)(y + i) * r->stride + r->f.x + x]) r->bad++;
+}
+// Against the plain formula; the vector code on ARM must agree everywhere.
+static int test_sharpen(void) {
+    int bad = 0;
+    for (int t = 0; t < 200; t++) {
+        int w = 1 + rand() % 90, h = 1 + rand() % 9, ls = w + rand() % 20;
+        uint8_t *a = malloc((size_t)(ls * h)), *b = malloc((size_t)(ls * h));
+        for (int i = 0; i < ls * h; i++) a[i] = (uint8_t)(t & 1 ? rand() : (rand() & 1) * 255), b[i] = 7;
+        scaler_sharpen(b, a, w, h, ls);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < ls; x++) {
+                const uint8_t *p = a + y * ls + x;
+                int e = *p;
+                if (x >= w) { bad += b[y * ls + x] != 7 && y == h - 1; continue; }
+                if (x && y && x < w - 1 && y < h - 1) e = (int)floor((8 * p[0] - p[-1] - p[1] - p[-ls] - p[ls] + 2) / 4.0);
+                bad += b[y * ls + x] != (e < 0 ? 0 : e > 255 ? 255 : e);
+            }
+        free(a); free(b);
+    }
+    printf("sharpen: %d wrong\n", bad);
+    return bad;
+}
+
+static int test_fit(void) {
+    static const double pic[][2] = { {640, 360}, {640, 480}, {360, 640}, {1920, 800}, {1, 1}, {3000, 2} };
+    Screen s = {0}; s.w = 1072; s.h = 1448; s.stride = 1088; s.bpp = 8;
+    int bad = 0;
+    for (int i = 0; i < 6; i++) for (int rot = 0; rot < 2; rot++) for (int p = 50; p <= 100; p++) {
+        Canvas c; canvas_init(&c, &s, NULL, rot);
+        Rect full = scaler_fit(&c, pic[i][0], pic[i][1], 100), r = scaler_fit(&c, pic[i][0], pic[i][1], p);
+        int fx = rot ? c.h - (r.y + r.h) : r.x, fy = rot ? r.x : r.y;
+        bad += r.x < 0 || r.y < 0 || r.w < 1 || r.h < 1 || r.x + r.w > c.w || r.y + r.h > c.h;
+        bad += abs(r.w * 100 - full.w * p) > 100 || abs(r.h * 100 - full.h * p) > 100;
+        if (p < 100) bad += fx % 32 || fy % 32;
+        else bad += r.x != (c.w - r.w) / 2 || r.y != (c.h - r.h) / 2;
+        if (i == 0 && rot && (p == 90 || p == 100))
+            printf("16:9 at %d%%: %dx%d at fb %d,%d\n", p, r.h, r.w, fx, fy);
+    }
+    printf("picture sizes: %d bad\n", bad);
+    return bad;
+}
+
 int main(void) {
+    if (test_sharpen() || test_fit()) return 1;
     int W = 1072, H = 1448, worst = 0, fail = 0;
     int cases[][2] = { {480, 360}, {1920, 1080}, {640, 480}, {1, 1}, {7, 3} };
     for (int ci = 0; ci < 5; ci++) for (int rot = 0; rot < 2; rot++) for (int lim = 0; lim < 2; lim++) {
@@ -68,6 +118,11 @@ int main(void) {
         printf("%4dx%-4d rot=%d limited=%d  max err %d  stray %d  bw mismatches %d\n", sw, sh, rot, lim, err, stray, bwbad);
         if (err > worst) worst = err;
         if (err > 3 || stray || bwbad) fail = 1;
+        sc.raw = true;
+        scaler_draw(&sc, &s, src, ls);
+        Rows rows = { s.fb, (int)s.stride, f.y, 0, f };
+        scaler_rows(&sc, src, put, &rows);
+        if (rows.bad || rows.last != f.y + f.h) { printf("  rows differ: %d\n", rows.bad); fail = 1; }
         scaler_free(&sc); free(src); free(s.fb);
     }
     printf(fail ? "FAIL\n" : "PASS (worst error %d/255)\n", worst);

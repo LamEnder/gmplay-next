@@ -22,6 +22,8 @@ typedef struct {
     bool mute;          // no audio
     bool slow_scale;    // force the swscale path (for comparison)
     double av_delay;    // extra output latency to compensate (Bluetooth), secs
+    int picture;        // -p with kdc a2/split: 0 = plain, 1 = sharpened, 2 = and finer dots
+    int size;           // -z: picture size in percent of the largest that fits
     const char *kdc_preset;   // -K: play video through kdc with this preset (NULL = FBInk)
     bool verbose;
 } Options;

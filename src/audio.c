@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "smooth.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -14,12 +15,17 @@
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 
-#define RATE 44100
+// What the mixer sends to Bluetooth. At any other rate audiomgrd converts it
+// with a slow resampler: 11% of a PW4's CPU, against 1.5% for ours.
+#define RATE 48000
+#define STR_(x) #x
+#define STR(x) STR_(x)
 #define CHANNELS 2
 #define BYTES_PER_SEC (RATE * CHANNELS * 2)
 // Measured on a PW4 (FW 5.18): the pipe + gst + mixer queues keep the writer
-// a steady ~1.0s ahead of what's actually playing.
-#define PIPELINE_AHEAD 1.0
+// a steady ~1.0s ahead of what's actually playing at 44.1 kHz. The 64 KB pipe
+// is 0.03s shorter at 48 kHz; the other queues are counted in time.
+#define PIPELINE_AHEAD 0.97
 
 struct Audio {
     AVFormatContext *fmt;
@@ -43,6 +49,8 @@ struct Audio {
     double t_first;          // wall time of the first write, 0 = nothing written yet
     uint64_t written;        // bytes written since (re)start
     bool eof;                // all audio handed to gst
+    Smooth smooth;           // of the time played
+    bool filled;             // see sound_played
     bool failed;             // gst died / pipe broke
 };
 
@@ -110,7 +118,7 @@ static int spawn_sink(Audio *a) {
         if (null >= 0) { dup2(null, 1); dup2(null, 2); }
         for (int fd = 3; fd < 256; fd++) close(fd);
         execlp("gst-launch-0.10", "gst-launch-0.10", "-q", "fdsrc", "fd=0", "!",
-               "audio/x-raw-int,rate=44100,channels=2,width=16,depth=16,signed=true,endianness=1234",
+               "audio/x-raw-int,rate=" STR(RATE) ",channels=2,width=16,depth=16,signed=true,endianness=1234",
                "!", "mixersink", (char *)NULL);
         _exit(127);
     }
@@ -228,6 +236,8 @@ void audio_play(Audio *a, double pos) {
     a->start_pos = pos;
     a->t_first = 0;
     a->written = 0;
+    a->smooth.t = 0;
+    a->filled = false;
     a->eof = false;
     a->failed = false;
     pthread_mutex_unlock(&a->mu);
@@ -252,14 +262,16 @@ double audio_clock(Audio *a) {
     pthread_mutex_lock(&a->mu);
     double c = a->failed ? -1 : a->start_pos;   // holds at start_pos until sound starts
     if (a->t_first && !a->failed) {
-        // Elapsed time since sound started, but never more than what's been
-        // written minus what's still queued (catches underruns). After EOF the
-        // writes stop, so only elapsed time counts.
-        double elapsed = now_sec() - a->t_first;
+        double now = now_sec();
+        // After EOF the writes stop, so only elapsed time counts.
+        double elapsed = now - a->t_first;
         double queued_out = (double)a->written / BYTES_PER_SEC - PIPELINE_AHEAD;
-        double played = a->eof || elapsed < queued_out ? elapsed : queued_out;
-        if (played < 0) played = 0;
-        c = a->start_pos + played - opt.av_delay;
+        double played = sound_played(elapsed, queued_out, a->eof, &a->filled);
+        // Writes come in bursts, and with them queued_out; frames timed by it
+        // would come unevenly.
+        // If the mixer was slow to start, the sound turns out to be behind once
+        // the queues are full: glide there rather than halt the picture.
+        c = a->start_pos + clock_smooth(&a->smooth, played, now, elapsed < 6 ? 0.6 : 0.25) - opt.av_delay;
         if (c < a->start_pos) c = a->start_pos;
     }
     pthread_mutex_unlock(&a->mu);
@@ -269,6 +281,9 @@ double audio_clock(Audio *a) {
 void audio_close(Audio *a) {
     if (!a) return;
     audio_halt(a);
+    if (a->smooth.n)
+        fprintf(stderr, "gmplay: sound clock: %.1f ms off an even one on average (max %.0f), %d jumps\n",
+                1000 * a->smooth.sum / (double)a->smooth.n, 1000 * a->smooth.max, a->smooth.jumps);
     swr_free(&a->swr);
     av_frame_free(&a->frm);
     av_packet_free(&a->pkt);

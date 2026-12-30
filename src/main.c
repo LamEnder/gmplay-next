@@ -28,7 +28,7 @@
 
 #define DEFAULT_DIR "/mnt/us/videos"
 
-Options opt = { .rotate = ROT_AUTO, .av_delay = 0.15 };
+Options opt = { .rotate = ROT_AUTO, .av_delay = 0.15, .size = 100 };
 volatile sig_atomic_t g_stop;
 
 double now_sec(void) {
@@ -145,6 +145,10 @@ static void usage(const char *argv0) {
         "  -K a2-plain     the same without evening out black areas\n"
         "  -K split        the same with small motion in pieces; leaves artifacts in\n"
         "                  video (needs 'kdc-pulse.sh install 2')\n"
+        "  -p PICTURE      with -K a2 or split: plain (default), sharp (more detail) or\n"
+        "                  clear (sharp, and finer dots without a visible grid)\n"
+        "  -z PERCENT      picture size, 50 to 100 (default). Smaller pictures update\n"
+        "                  faster: with -K a2, 90 is about what 30 fps needs\n"
         "  -T              touch test\n"
         "  -v              verbose\n", argv0);
 }
@@ -152,7 +156,7 @@ static void usage(const char *argv0) {
 int main(int argc, char **argv) {
     bool touch = false;
     int ch;
-    while ((ch = getopt(argc, argv, "r:gc:oOf:ma:STK:vh")) != -1) {
+    while ((ch = getopt(argc, argv, "r:gc:oOf:ma:STK:p:z:vh")) != -1) {
         switch (ch) {
         case 'r':
             if (!strcmp(optarg, "auto")) opt.rotate = ROT_AUTO;
@@ -170,6 +174,16 @@ int main(int argc, char **argv) {
         case 'a': opt.av_delay = atof(optarg) / 1000.0; break;
         case 'T': touch = true; break;
         case 'K': opt.kdc_preset = optarg; break;
+        case 'p':
+            if (!strcmp(optarg, "plain")) opt.picture = 0;
+            else if (!strcmp(optarg, "sharp")) opt.picture = 1;
+            else if (!strcmp(optarg, "clear")) opt.picture = 2;
+            else { usage(argv[0]); return 2; }
+            break;
+        case 'z':
+            opt.size = atoi(optarg);
+            if (opt.size < 50 || opt.size > 100) { usage(argv[0]); return 2; }
+            break;
         case 'v': opt.verbose = true; break;
         default: usage(argv[0]); return ch == 'h' ? 0 : 2;
         }

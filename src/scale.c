@@ -32,6 +32,22 @@ static void axis(int src, int dst, int16_t *idx, uint8_t *w) {
     }
 }
 
+Rect scaler_fit(const Canvas *c, double w, double h, int percent) {
+    double k = c->w / w < c->h / h ? c->w / w : c->h / h;
+    if (percent < 100) k *= percent / 100.0;
+    int ow = (int)(w * k + 0.5), oh = (int)(h * k + 0.5);
+    if (ow < 1) ow = 1;
+    if (oh < 1) oh = 1;
+    Rect r = { (c->w - ow) / 2, (c->h - oh) / 2, ow, oh };
+    if (percent < 100) {
+        // fb row = canvas x, fb column = canvas y bottom-up when rotated
+        r.x &= ~31;
+        if (c->rot) r.y = c->h - oh - ((c->h - oh - r.y) & ~31);
+        else r.y &= ~31;
+    }
+    return r;
+}
+
 void scaler_free(Scaler *sc) {
     free(sc->oi); free(sc->ow); free(sc->ioff0); free(sc->ioff1); free(sc->iw);
     free(sc->cache[0]); free(sc->cache[1]);
@@ -116,61 +132,76 @@ static void scale_line(const Scaler *sc, const uint8_t *src, int n, uint8_t *res
         out[k] = range[(p[o0[k]] * (256 - w[k]) + p[o1[k]] * w[k] + 128) >> 8];
 }
 
+#ifdef __ARM_NEON
+// 16 source columns at 8 fb columns: blend two source rows for each, then
+// transpose, so the fb row direction becomes contiguous.
+static inline __attribute__((always_inline))
+void columns16(const uint8_t *restrict src, const int32_t *o0, const int32_t *o1, const uint8_t *w, bool limited,
+               uint8_t *restrict out, int step) {
+    uint8x16_t r[8];
+    for (int i = 0; i < 8; i++) {
+        r[i] = vld1q_u8(src + o0[i]);
+        if (w[i]) {   // else 256 - w doesn't fit a byte
+            uint8x16_t b = vld1q_u8(src + o1[i]);
+            uint8x8_t w0 = vdup_n_u8((uint8_t)(256 - w[i])), w1 = vdup_n_u8(w[i]);
+            uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(r[i]), w0), vget_low_u8(b), w1);
+            uint16x8_t hi = vmlal_u8(vmull_u8(vget_high_u8(r[i]), w0), vget_high_u8(b), w1);
+            r[i] = vcombine_u8(vrshrn_n_u16(lo, 8), vrshrn_n_u16(hi, 8));
+        }
+        if (limited) {
+            // range[]: x = v - 16 in 0..219, then (x * 255 + 109) / 219
+            // = x + (x * 36 + 109) / 219; the division is exact over that range
+            uint8x16_t x = vminq_u8(vqsubq_u8(r[i], vdupq_n_u8(16)), vdupq_n_u8(219));
+            uint8x8_t v36 = vdup_n_u8(36);
+            uint16x8_t v109 = vdupq_n_u16(109);
+            int16x8_t lo = vreinterpretq_s16_u16(vmlal_u8(v109, vget_low_u8(x), v36));
+            int16x8_t hi = vreinterpretq_s16_u16(vmlal_u8(v109, vget_high_u8(x), v36));
+            lo = vshrq_n_s16(vqdmulhq_n_s16(lo, 19152), 7);
+            hi = vshrq_n_s16(vqdmulhq_n_s16(hi, 19152), 7);
+            r[i] = vaddq_u8(x, vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(lo)), vmovn_u16(vreinterpretq_u16_s16(hi))));
+        }
+    }
+    uint8x16x2_t a0 = vtrnq_u8(r[0], r[1]), a1 = vtrnq_u8(r[2], r[3]);
+    uint8x16x2_t a2 = vtrnq_u8(r[4], r[5]), a3 = vtrnq_u8(r[6], r[7]);
+    uint16x8x2_t b0 = vtrnq_u16(vreinterpretq_u16_u8(a0.val[0]), vreinterpretq_u16_u8(a1.val[0]));
+    uint16x8x2_t b1 = vtrnq_u16(vreinterpretq_u16_u8(a0.val[1]), vreinterpretq_u16_u8(a1.val[1]));
+    uint16x8x2_t b2 = vtrnq_u16(vreinterpretq_u16_u8(a2.val[0]), vreinterpretq_u16_u8(a3.val[0]));
+    uint16x8x2_t b3 = vtrnq_u16(vreinterpretq_u16_u8(a2.val[1]), vreinterpretq_u16_u8(a3.val[1]));
+    uint32x4x2_t c0 = vtrnq_u32(vreinterpretq_u32_u16(b0.val[0]), vreinterpretq_u32_u16(b2.val[0]));
+    uint32x4x2_t c1 = vtrnq_u32(vreinterpretq_u32_u16(b1.val[0]), vreinterpretq_u32_u16(b3.val[0]));
+    uint32x4x2_t c2 = vtrnq_u32(vreinterpretq_u32_u16(b0.val[1]), vreinterpretq_u32_u16(b2.val[1]));
+    uint32x4x2_t c3 = vtrnq_u32(vreinterpretq_u32_u16(b1.val[1]), vreinterpretq_u32_u16(b3.val[1]));
+    const uint32x4_t col[8] = { c0.val[0], c1.val[0], c2.val[0], c3.val[0],
+                                c0.val[1], c1.val[1], c2.val[1], c3.val[1] };
+    for (int i = 0; i < 8; i++) {
+        vst1_u8(out + i * step, vreinterpret_u8_u32(vget_low_u32(col[i])));
+        vst1_u8(out + (i + 8) * step, vreinterpret_u8_u32(vget_high_u32(col[i])));
+    }
+}
+#endif
+
 // Pass 1, rotated: the same for source columns n0..n0+n-1 at once, column c
 // going to out + c * cstep. Walking down one column at a time touches a new
 // cache line for every pixel; a block of columns reads each one in full.
 static void scale_columns(const Scaler *sc, const uint8_t *src, int n0, int n, uint8_t *restrict out) {
     const int step = sc->cstep;
     const uint8_t *range = sc->range;
-    int k = 0;
+    int k = 0, nv = 0;
 #ifdef __ARM_NEON
-    const int nv = n & ~7;   // whole groups of 8 columns; the rest below
-    const uint8x8_t v16 = vdup_n_u8(16), v219 = vdup_n_u8(219), v36 = vdup_n_u8(36);
-    const uint16x8_t v109 = vdupq_n_u16(109);
+    nv = n & ~15;   // whole groups of 16 columns; the rest below
     for (; k + 8 <= sc->fr.w; k += 8) {
-        for (int c = 0; c < nv; c += 8) {
-            uint8x8_t r[8];
-            for (int i = 0; i < 8; i++) {
-                const uint8_t *p = src + n0 + c;
-                uint8x8_t a = vld1_u8(p + sc->ioff0[k + i]), b = vld1_u8(p + sc->ioff1[k + i]);
-                uint8x8_t w = vdup_n_u8(sc->iw[k + i]);
-                // a * (256 - w) + b * w: 256 doesn't fit a byte, so a * 256 - a * w + b * w
-                uint16x8_t v = vmlal_u8(vmlsl_u8(vshll_n_u8(a, 8), a, w), b, w);
-                r[i] = vrshrn_n_u16(v, 8);
-                if (sc->limited) {
-                    // range[]: x = v - 16 in 0..219, then (x * 255 + 109) / 219
-                    // = x + (x * 36 + 109) / 219; the division is exact over that range
-                    uint8x8_t x = vmin_u8(vqsub_u8(r[i], v16), v219);
-                    int16x8_t t = vreinterpretq_s16_u16(vmlal_u8(v109, x, v36));
-                    r[i] = vadd_u8(x, vmovn_u16(vreinterpretq_u16_s16(vshrq_n_s16(vqdmulhq_n_s16(t, 19152), 7))));
-                }
-            }
-            // 8x8 transpose: fb row direction (k) becomes contiguous
-            uint8x8x2_t a0 = vtrn_u8(r[0], r[1]), a1 = vtrn_u8(r[2], r[3]);
-            uint8x8x2_t a2 = vtrn_u8(r[4], r[5]), a3 = vtrn_u8(r[6], r[7]);
-            uint16x4x2_t b0 = vtrn_u16(vreinterpret_u16_u8(a0.val[0]), vreinterpret_u16_u8(a1.val[0]));
-            uint16x4x2_t b1 = vtrn_u16(vreinterpret_u16_u8(a0.val[1]), vreinterpret_u16_u8(a1.val[1]));
-            uint16x4x2_t b2 = vtrn_u16(vreinterpret_u16_u8(a2.val[0]), vreinterpret_u16_u8(a3.val[0]));
-            uint16x4x2_t b3 = vtrn_u16(vreinterpret_u16_u8(a2.val[1]), vreinterpret_u16_u8(a3.val[1]));
-            uint32x2x2_t c0 = vtrn_u32(vreinterpret_u32_u16(b0.val[0]), vreinterpret_u32_u16(b2.val[0]));
-            uint32x2x2_t c1 = vtrn_u32(vreinterpret_u32_u16(b1.val[0]), vreinterpret_u32_u16(b3.val[0]));
-            uint32x2x2_t c2 = vtrn_u32(vreinterpret_u32_u16(b0.val[1]), vreinterpret_u32_u16(b2.val[1]));
-            uint32x2x2_t c3 = vtrn_u32(vreinterpret_u32_u16(b1.val[1]), vreinterpret_u32_u16(b3.val[1]));
+        // The frame comes from memory (decoded ahead), each row a new cache line.
+        for (int i = k + 16; i < k + 24 && i < sc->fr.w; i++)
+            if (sc->ioff0[i] != sc->ioff0[i - 1]) __builtin_prefetch(src + n0 + sc->ioff0[i]);
+        for (int c = 0; c < nv; c += 16) {
+            const uint8_t *p = src + n0 + c;
             uint8_t *q = out + (size_t)c * step + k;
-            vst1_u8(q, vreinterpret_u8_u32(c0.val[0])); q += step;
-            vst1_u8(q, vreinterpret_u8_u32(c1.val[0])); q += step;
-            vst1_u8(q, vreinterpret_u8_u32(c2.val[0])); q += step;
-            vst1_u8(q, vreinterpret_u8_u32(c3.val[0])); q += step;
-            vst1_u8(q, vreinterpret_u8_u32(c0.val[1])); q += step;
-            vst1_u8(q, vreinterpret_u8_u32(c1.val[1])); q += step;
-            vst1_u8(q, vreinterpret_u8_u32(c2.val[1])); q += step;
-            vst1_u8(q, vreinterpret_u8_u32(c3.val[1]));
+            if (sc->limited) columns16(p, sc->ioff0 + k, sc->ioff1 + k, sc->iw + k, true, q, step);
+            else columns16(p, sc->ioff0 + k, sc->ioff1 + k, sc->iw + k, false, q, step);
         }
     }
-    const int kv = k;
-#else
-    const int nv = 0, kv = 0;
 #endif
+    const int kv = k;
     for (k = 0; k < sc->fr.w; k++) {   // leftover columns, then leftover rows of the rest
         const uint8_t *a = src + n0 + sc->ioff0[k], *b = src + n0 + sc->ioff1[k];
         unsigned w = sc->iw[k];
@@ -225,6 +256,46 @@ void scaler_draw(Scaler *sc, Screen *s, const uint8_t *src, int ls) {
                 unsigned v = (a[x] * w0 + b[x] * w + 128) >> 8;
                 dst[x] = lut[(f.x + x) & 7][v];
             }
+        }
+    }
+}
+
+void scaler_rows(Scaler *sc, const uint8_t *src, ScalerRows *put, void *arg) {
+    const Rect f = sc->fr;
+    sc->tag[0] = sc->tag[1] = -1;   // new frame: cached lines are stale
+    for (int k = 0, n; k < f.h; k += n) {
+        int i = sc->oi[k], i1 = i + 1 < sc->nsrc ? i + 1 : i;
+        for (n = 1; k + n < f.h && sc->oi[k + n] == i; n++) ;
+        const uint8_t *a = cached_line(sc, src, i, i1);
+        const uint8_t *b = cached_line(sc, src, i1, i);
+        put(arg, f.y + k, n, a, b, sc->ow + k);
+    }
+}
+
+void scaler_sharpen(uint8_t *dst, const uint8_t *src, int w, int h, int ls) {
+    for (int y = 0; y < h; y++, src += ls, dst += ls) {
+        if (!y || y == h - 1 || w < 3) {
+            memcpy(dst, src, (size_t)w);
+            continue;
+        }
+        int x = 1;
+        dst[0] = src[0];
+        dst[w - 1] = src[w - 1];
+#ifdef __ARM_NEON
+        for (; x + 16 < w; x += 16) {
+            __builtin_prefetch(src + x + 2 * ls + 32);
+            uint8x16_t c = vld1q_u8(src + x), l = vld1q_u8(src + x - 1), r = vld1q_u8(src + x + 1);
+            uint8x16_t u = vld1q_u8(src + x - ls), d = vld1q_u8(src + x + ls);
+            uint16x8_t n0 = vaddq_u16(vaddl_u8(vget_low_u8(l), vget_low_u8(r)), vaddl_u8(vget_low_u8(u), vget_low_u8(d)));
+            uint16x8_t n1 = vaddq_u16(vaddl_u8(vget_high_u8(l), vget_high_u8(r)), vaddl_u8(vget_high_u8(u), vget_high_u8(d)));
+            int16x8_t s0 = vreinterpretq_s16_u16(vsubq_u16(vshll_n_u8(vget_low_u8(c), 3), n0));
+            int16x8_t s1 = vreinterpretq_s16_u16(vsubq_u16(vshll_n_u8(vget_high_u8(c), 3), n1));
+            vst1q_u8(dst + x, vcombine_u8(vqrshrun_n_s16(s0, 2), vqrshrun_n_s16(s1, 2)));
+        }
+#endif
+        for (; x < w - 1; x++) {
+            int v = (8 * src[x] - src[x - 1] - src[x + 1] - src[x - ls] - src[x + ls] + 2) >> 2;
+            dst[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
         }
     }
 }

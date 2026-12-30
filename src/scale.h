@@ -39,5 +39,19 @@ bool scaler_supports(int pix_fmt);
 bool scaler_setup(Scaler *sc, const Screen *s, const Canvas *c, Rect vr, int sw, int sh, int ls, bool limited);
 void scaler_free(Scaler *sc);
 
+// Stops before pass 2: put() gets rows y..y+n-1, each a blend of lines a and b
+// (fr.w pixels, b weighted w[row] / 256). For kdc, which blends and dithers in
+// one go. Don't set `limited`, kdc does that too.
+typedef void ScalerRows(void *arg, int y, int n, const uint8_t *a, const uint8_t *b, const uint8_t *w);
+// Where a w:h picture goes on the canvas: centred, `percent` of the largest
+// size that fits. Below 100 it starts on a multiple of 32 framebuffer pixels:
+// kdc updates whole 32-pixel tiles, and every extra row of them costs time.
+Rect scaler_fit(const Canvas *c, double w, double h, int percent);
+void scaler_rows(Scaler *sc, const uint8_t *src, ScalerRows *put, void *arg);
+
+// c + (4c - left - right - up - down) / 4, edges copied: brings back the detail
+// that enlarging a small picture softens. dst has the same linesize.
+void scaler_sharpen(uint8_t *dst, const uint8_t *src, int w, int h, int ls);
+
 // Draw into the framebuffer (caller waits for/refreshes the screen).
 void scaler_draw(Scaler *sc, Screen *s, const uint8_t *src, int ls);

@@ -85,7 +85,7 @@ downmixed the default way (8.6 dB SI-SDR as heard); with these steps it peaks at
 | `format=gray,format=yuv420p` | Drops the color (the Kindle is grayscale) but keeps a standard 8-bit format. Saves a little decode time, and the bits go into detail instead of color. Also avoids 10-bit output, which some FFmpeg builds produce and which decodes much more slowly. |
 | `-c:v libx264 -preset slow -crf 22` | H.264 at good quality and a small size. Raise `-crf` (e.g. 26) for smaller files. |
 | `-tune fastdecode` | Turns off H.264 features that are expensive to decode (CABAC, deblocking, weighted prediction): ~40% less CPU per frame. |
-| `-c:a copy` | Keeps the original audio: no quality loss. Re-encoding already-compressed audio adds a second round of artefacts: against the source's own audio, a 128 kb/s AAC re-encode measured 16 dB signal-to-distortion, 256 kb/s 26 dB. Playing the original costs the Kindle little; it converts the sample rate itself (48 → 44.1 kHz measured 51 dB, cleaner than any re-encode). |
+| `-c:a copy` | Keeps the original audio: no quality loss. Re-encoding already-compressed audio adds a second round of artefacts: against the source's own audio, a 128 kb/s AAC re-encode measured 16 dB signal-to-distortion, 256 kb/s 26 dB. Playing the original costs the Kindle little; the sound goes out at 48 kHz, so 48 kHz audio isn't resampled at all. |
 
 For the lightest load, replace the video codec options with `-c:v mpeg4 -q:v 4`
 (MPEG-4 Part 2, "DivX"): about 35% less CPU than H.264, files about a third bigger.
@@ -244,6 +244,8 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-a MS` | Audio output delay to compensate for (Bluetooth). Default 150. |
 | `-S` | Use the slower generic scaler (for troubleshooting). |
 | `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or `split` / `a2` for its overlapped mode. All but `a2` need the pulse waveform installed; falls back to FBInk otherwise. |
+| `-p PICTURE` | With `-K a2` or `split`: `plain` (default), `sharp` (more detail) or `clear` (sharp, with finer dots and no visible grid; slightly more smear). |
+| `-z PERCENT` | Picture size, 50 to 100 (default). A smaller picture updates faster: on the PW4 with `-K a2`, a full-size 16:9 video takes the display driver about as long per update as a 30 fps frame lasts, so 30 fps needs about 90. |
 | `-T` | Touch test: draws a dot wherever you tap. |
 | `-v` | Verbose: device info, file info and timing statistics. |
 
@@ -460,7 +462,8 @@ file is committed, so normal builds don't need Pillow.
   finished, so frames are never half-written.
 - **Audio:** the Kindle has no ALSA device for Bluetooth; its audio goes
   through Amazon's mixer (`audiomgrd`). gmplay decodes audio on its own thread
-  and pipes 44.1 kHz stereo PCM into `gst-launch-0.10 fdsrc ! mixersink`, the
+  and pipes 48 kHz stereo PCM (what Bluetooth gets, so the mixer needn't
+  convert it) into `gst-launch-0.10 fdsrc ! mixersink`, the
   streaming client the firmware ships. Video timing follows the audio position.
 
 ---

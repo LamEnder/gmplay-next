@@ -323,6 +323,7 @@ static int open_video(App *app, Video *v, const char *path, const char **why) {
     v->dec = avcodec_alloc_context3(codec);
     avcodec_parameters_to_context(v->dec, v->st->codecpar);
     v->dec->thread_count = 0;
+    v->dec->flags |= AV_CODEC_FLAG_GRAY;   // only luma is ever shown
     v->dec->flags2 |= AV_CODEC_FLAG2_FAST;
     if ((err = avcodec_open2(v->dec, codec, NULL)) < 0) {
         *why = "Can't open video decoder";
@@ -351,14 +352,10 @@ static int open_video(App *app, Video *v, const char *path, const char **why) {
     double sw = v->dec->width * (sar.num > 0 ? av_q2d(sar) : 1.0), sh = v->dec->height;
     bool rot = opt.rotate == ROT_ON || (opt.rotate == ROT_AUTO && (sw > sh) != (s->w > s->h));
     canvas_init(&v->cv, s, app->canvas_buf, rot);
-    double k = (double)v->cv.w / sw < (double)v->cv.h / sh ? (double)v->cv.w / sw : (double)v->cv.h / sh;
-    int ow = (int)(sw * k + 0.5), oh = (int)(sh * k + 0.5);
-    if (ow < 1) ow = 1;
-    if (oh < 1) oh = 1;
-    v->vr = (Rect){ (v->cv.w - ow) / 2, (v->cv.h - oh) / 2, ow, oh };
+    v->vr = scaler_fit(&v->cv, sw, sh, opt.size);
     if (opt.verbose)
         fprintf(stderr, "gmplay: %s: %s %dx%d -> %dx%d%s, %.2f fps, %.1fs\n", path, codec->name,
-                v->dec->width, v->dec->height, ow, oh, rot ? " (rotated)" : "", 1.0 / v->dur, v->length);
+                v->dec->width, v->dec->height, v->vr.w, v->vr.h, rot ? " (rotated)" : "", 1.0 / v->dur, v->length);
     v->au = audio_open(path);
     return 0;
 }
@@ -566,7 +563,6 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
             continue;
         }
 
-        double behind = media_time(&v, &t0) - due;
         t = last_start = now_sec();
         bool flash = opt.clean_secs > 0 && t - last_clean >= opt.clean_secs;
         enum present_mode mode = flash ? PRESENT_FLASH : PRESENT_VIDEO;
@@ -585,10 +581,12 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
             ks.bpp = 8;
             Rect fr;
             t1 = now_sec();
+            bool rows = kdcout_rows(ko);   // kdc finishes the scaling and the levels itself
             if (fast && scaler_setup(&v.sc, &ks, &v.cv, v.vr, v.frm->width, v.frm->height,
-                                     v.frm->linesize[0], limited)) {
+                                     v.frm->linesize[0], limited && !rows)) {
                 v.sc.raw = true;
-                scaler_draw(&v.sc, &ks, v.frm->data[0], v.frm->linesize[0]);
+                if (rows) kdcout_draw(ko, &v.sc, v.frm->data[0], limited);
+                else scaler_draw(&v.sc, &ks, v.frm->data[0], v.frm->linesize[0]);
                 fr = v.sc.fr;
             } else {
                 draw_frame(&v, v.frm);
@@ -596,7 +594,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
                 fr = canvas_rect_to_fb(&v.cv, v.vr);
             }
             double t2 = now_sec();
-            kdcout_publish(ko, fr, behind);
+            kdcout_publish(ko, fr, media_time(&v, &t0) - due, t2 - t);
             if (flash) kdcout_clean(ko);
             v.t_scale += t2 - t1;
             v.t_show += now_sec() - t2;

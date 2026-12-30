@@ -1,5 +1,5 @@
 #pragma once
-#include "screen.h"
+#include "scale.h"
 
 // Optional video output through kdc (per-pixel pulse-drive controller,
 // https://github.com/LamEnder/kindle-kdc). The video frame goes into a kdc
@@ -21,9 +21,16 @@ void kdcout_close(KdcOut *o, bool verbose);
 // Frame buffer in fb orientation (width = s->w, *stride bytes per row).
 // All buffers start white; only ever draw inside the same video rect.
 uint8_t *kdcout_begin(KdcOut *o, int *stride);
+// The overlapped modes can take a video frame right from the scaler instead
+// (kdcout_rows), which is much cheaper: set sc up with limited = false.
+bool kdcout_rows(const KdcOut *o);
+void kdcout_draw(KdcOut *o, Scaler *sc, const uint8_t *src, bool limited);
 // late: seconds after its due time; the overlapped modes queue frames and can
 // still show it on time if that is less than kdcout_slack().
-void kdcout_publish(KdcOut *o, Rect fb_rect, double late);
+// `late`: seconds since the frame was due, now that it is drawn; `draw`: how
+// long drawing it took. The usual drawing time is not counted as a delay, so
+// frames keep the spacing of the video however long each of them took.
+void kdcout_publish(KdcOut *o, Rect fb_rect, double late, double draw);
 double kdcout_slack(KdcOut *o);
 // kdc hasn't taken the last frame yet: skip preparing another one (saves the
 // single CPU core for decoding and for kdc's planner).
