@@ -140,6 +140,10 @@ static void usage(const char *argv0) {
         "  -S              use the slower generic scaler (for comparison/troubleshooting)\n"
         "  -K PRESET       video through kdc (per-pixel pulse drive) with a calibrated\n"
         "                  preset (.doses); needs the pulse waveform installed\n"
+        "  -K a2           kdc overlapped updates, black/white (stock waveform)\n"
+        "  -K a2-plain     the same without evening out black areas\n"
+        "  -K split        the same with small motion in pieces; leaves artifacts in\n"
+        "                  video (needs 'kdc-pulse.sh install 2')\n"
         "  -T              touch test\n"
         "  -v              verbose\n", argv0);
 }

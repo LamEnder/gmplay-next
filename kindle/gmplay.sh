@@ -19,12 +19,19 @@ OPTS=""   # e.g. "-g" grayscale, "-c 30" de-ghost every 30s, "-o" overdrive ("-O
 # e.g. "pw4_install1.doses" (fast) or "pw4_install1_long6.doses" (deeper
 # blacks, slower). Empty = normal FBInk refresh. The pulse waveform is
 # installed for the session and the stock waveform restored afterwards.
+# Or an overlapped black/white mode: "a2" (needs no custom waveform),
+# "a2-plain" (the same without evening out black areas), or
+# "split" (experimental: leaves artifacts in video).
 KDC_DIR=$GMPLAY_DIR/kdc
 KDC_PRESET=""
 
+# Priority over the Kindle's background apps, which share its single CPU core
+# (home screen, metrics upload). -20 (highest) to 19; 0 = none.
+NICE=-10
+
 mkdir -p "$VIDEO_DIR"
 
-if [ -n "$KDC_PRESET" ] && [ -x "$KDC_DIR/kdc-pulse.sh" ] && [ -f "$KDC_DIR/$KDC_PRESET" ]; then
+if [ -n "$KDC_PRESET" ] && [ -x "$KDC_DIR/kdc-pulse.sh" ] && { [ "$KDC_PRESET" = split ] || [ "$KDC_PRESET" = a2 ] || [ "$KDC_PRESET" = a2-plain ] || [ -f "$KDC_DIR/$KDC_PRESET" ]; }; then
     # Detach so the library UI isn't left waiting on us.
     (
         # Keep the UI paused across install -> play -> restore: the waveform
@@ -32,17 +39,26 @@ if [ -n "$KDC_PRESET" ] && [ -x "$KDC_DIR/kdc-pulse.sh" ] && [ -f "$KDC_DIR/$KDC
         "$KDC_DIR/kdc-session.sh" pause
         sleep 1
         KOPT=""
-        INSTALL=$(awk '$1 == "install" { print $2, $3; exit }' "$KDC_DIR/$KDC_PRESET")
-        if "$KDC_DIR/kdc-pulse.sh" install $INSTALL; then
-            KOPT="-K $KDC_DIR/$KDC_PRESET"
+        INSTALLED=""
+        case "$KDC_PRESET" in
+            a2|a2-plain) KARG=$KDC_PRESET; INSTALL="" ;;
+            split) KARG=split; INSTALL=2 ;;
+            *)     KARG="$KDC_DIR/$KDC_PRESET"
+                   INSTALL=$(awk '$1 == "install" { print $2, $3; exit }' "$KARG") ;;
+        esac
+        if [ "$KDC_PRESET" = a2 ] || [ "$KDC_PRESET" = a2-plain ]; then
+            KOPT="-K $KDC_PRESET"
+        elif "$KDC_DIR/kdc-pulse.sh" install $INSTALL; then
+            KOPT="-K $KARG"
+            INSTALLED=1
         else
             echo "gmplay.sh: kdc install failed, using FBInk"
         fi
-        "$GMPLAY_DIR/gmplay" $OPTS $KOPT "$VIDEO_DIR"
-        [ -n "$KOPT" ] && "$KDC_DIR/kdc-pulse.sh" restore
+        nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS $KOPT "$VIDEO_DIR"
+        [ -n "$INSTALLED" ] && "$KDC_DIR/kdc-pulse.sh" restore
         "$KDC_DIR/kdc-session.sh" resume
     ) > "$GMPLAY_DIR/gmplay.log" 2>&1 &
 else
     # Detach so the library UI isn't left waiting on us.
-    "$GMPLAY_DIR/gmplay" $OPTS "$VIDEO_DIR" > "$GMPLAY_DIR/gmplay.log" 2>&1 &
+    nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS "$VIDEO_DIR" > "$GMPLAY_DIR/gmplay.log" 2>&1 &
 fi

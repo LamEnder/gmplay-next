@@ -32,6 +32,8 @@ typedef struct {
     Canvas cv;
     Rect vr;               // video rect on the canvas
     Audio *au;             // NULL = no sound
+    bool sound_waits;       // see start_clock
+    double t_sound;
     Scaler sc;             // fast luma->fb path
     // stats (seconds)
     double t_dec, t_scale, t_show;
@@ -297,16 +299,100 @@ static int open_video(App *app, Video *v, const char *path, const char **why) {
     return 0;
 }
 
+// How long audio_play takes until sound comes out; measured at each start.
+static double sound_lag = 0.5;
+
 // Current media time: the audio position when there's sound (video follows
 // audio), else wall clock. *t0 tracks wall-time-of-pts-0 so we can fall back
 // seamlessly if audio stops.
 static double media_time(Video *v, double *t0) {
+    if (v->sound_waits) {   // lead-in of start_clock: wall clock until sound is out
+        double m = now_sec() - *t0;
+        if (v->t_sound == 0 && m >= -sound_lag) {
+            v->t_sound = now_sec();
+            audio_play(v->au, 0);
+        }
+        bool started = v->t_sound > 0 && audio_started(v->au);
+        if (started) sound_lag = now_sec() - v->t_sound;
+        if (!started && m < 3) return m;
+        v->sound_waits = false;
+    }
     double c = audio_clock(v->au);
     if (c >= 0) {
         *t0 = now_sec() - c;
         return c;
     }
     return now_sec() - *t0;
+}
+
+// Starts the clock (and sound) at `from`. Negative: the picture needs a lead
+// (kdc look-ahead), sound follows when the clock reaches 0.
+static void start_clock(Video *v, double *t0, double from) {
+    *t0 = now_sec() - from;
+    v->t_sound = 0;
+    v->sound_waits = v->au && from < 0;
+    if (!v->sound_waits) audio_play(v->au, from);
+}
+
+// With -v: when and why frames were dropped, and the timings around it. Kept
+// in memory while playing (writing a log would disturb what it measures).
+#define TRACE_DROPS 600
+#define TRACE_SECS 2      // one summary line per this many seconds of video
+#define TRACE_LINES 150
+typedef struct {
+    struct { float pts, ms, busy; short running; char why; } drop[TRACE_DROPS];
+    struct { short shown, late, busy, capped, running; float dec, draw, worst; } sum[TRACE_LINES];
+    int drops;
+} Trace;
+
+static void trace_drop(Trace *tr, KdcOut *ko, double pts, double late, char why) {
+    if (!tr) return;
+    int i = pts >= 0 && pts < TRACE_LINES * TRACE_SECS ? (int)(pts / TRACE_SECS) : -1, run = 0;
+    double busy = 0, worst = 0;
+    if (ko) kdcout_why(ko, &busy, &worst, &run);
+    if (i >= 0) {
+        if (why == 'l') tr->sum[i].late++;
+        else if (why == 'b') tr->sum[i].busy++;
+        else tr->sum[i].capped++;
+        if (worst > tr->sum[i].worst) tr->sum[i].worst = (float)worst;
+    }
+    if (tr->drops == TRACE_DROPS) return;
+    int d = tr->drops++;
+    tr->drop[d].pts = (float)pts;
+    tr->drop[d].ms = (float)(late * 1000);
+    tr->drop[d].busy = (float)busy;
+    tr->drop[d].running = (short)run;
+    tr->drop[d].why = why;
+}
+
+static void trace_shown(Trace *tr, KdcOut *ko, double pts, double draw) {
+    if (!tr || pts < 0 || pts >= TRACE_LINES * TRACE_SECS) return;
+    int i = (int)(pts / TRACE_SECS), run = 0;
+    double busy = 0, worst = 0;
+    kdcout_why(ko, &busy, &worst, &run);
+    tr->sum[i].shown++;
+    tr->sum[i].draw += (float)(draw * 1000);
+    if (worst > tr->sum[i].worst) tr->sum[i].worst = (float)worst;
+    if (run > tr->sum[i].running) tr->sum[i].running = (short)run;
+}
+
+static void trace_print(const Trace *tr) {
+    if (!tr) return;
+    fprintf(stderr, "gmplay: from s: shown, dropped late/screen busy/capped, avg ms decode/draw, "
+                    "slowest update ms, updates at once\n");
+    for (int i = 0; i < TRACE_LINES; i++) {
+        int all = tr->sum[i].shown + tr->sum[i].late + tr->sum[i].busy + tr->sum[i].capped;
+        if (all)
+            fprintf(stderr, "  %4d: %2d, %d/%d/%d, %.1f/%.1f, %.0f, %d\n", i * TRACE_SECS, tr->sum[i].shown,
+                    tr->sum[i].late, tr->sum[i].busy, tr->sum[i].capped, tr->sum[i].dec / all,
+                    tr->sum[i].shown ? tr->sum[i].draw / tr->sum[i].shown : 0, tr->sum[i].worst, tr->sum[i].running);
+    }
+    if (tr->drops)
+        fprintf(stderr, "gmplay: dropped at s (l late, b screen busy, c capped), ms after its time, "
+                        "ms the driver was on an update, updates running:\n");
+    for (int i = 0; i < tr->drops; i++)
+        fprintf(stderr, " %.2f%c %.0f %.0f %d%s", tr->drop[i].pts, tr->drop[i].why, tr->drop[i].ms,
+                tr->drop[i].busy, tr->drop[i].running, i % 6 == 5 || i == tr->drops - 1 ? "\n" : ";");
 }
 
 PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) {
@@ -327,32 +413,39 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
     // the pause overlay (FBInk) and reopened on resume.
     KdcOut *ko = opt.kdc_preset ? kdcout_open(scr, opt.kdc_preset, opt.gray, opt.verbose) : NULL;
 
+    Trace *tr = opt.verbose ? calloc(1, sizeof *tr) : NULL;
     PlayResult res = PL_END;
     double t0 = now_sec(), last_show = 0, last_start = 0, last_clean = now_sec(), t_start = now_sec();
     bool skipping = false, tapped = false;
-    audio_play(v.au, 0);
+    double early = 0;   // the picture runs this far ahead of the sound (kdc look-ahead)
+    early = ko ? kdcout_lead(ko, v.dur) : 0;
+    start_clock(&v, &t0, -early);
     int tx, ty;
     for (;;) {
         if (g_stop) { res = PL_CLOSE; break; }
         if (tapped || input_tap(0, &tx, &ty)) {
             tapped = false;
-            if (ko) { kdcout_close(ko, opt.verbose); ko = NULL; }
+            if (ko) { kdcout_skip(ko); kdcout_close(ko, opt.verbose); ko = NULL; }
             PlayResult r = pause_ui(app, &v, name, has_prev, has_next);
             if (r != PL_CONTINUE) { res = r; break; }
             if (opt.kdc_preset) ko = kdcout_open(scr, opt.kdc_preset, opt.gray, opt.verbose);
-            t0 = now_sec() - v.pos;   // resume from the frame on screen
-            audio_play(v.au, v.pos);
+            // Resume from the frame on screen; the sound was behind it.
+            start_clock(&v, &t0, v.pos - early);
             last_show = last_start = last_clean = now_sec();
             continue;
         }
 
         double t = now_sec();
         int r = next_frame(&v);
-        v.t_dec += now_sec() - t;
+        double dec = now_sec() - t;
+        v.t_dec += dec;
         if (r == 0) break;
         if (r < 0) { res = PL_ERROR; break; }
         double pts = frame_pts(&v, v.frm);
-        if (!v.au && !v.shown && !v.dropped) t0 = now_sec() - pts;   // no audio: first frame is "now"
+        if (tr && pts >= 0 && pts < TRACE_LINES * TRACE_SECS) tr->sum[(int)(pts / TRACE_SECS)].dec += (float)(dec * 1000);
+        early = ko ? kdcout_lead(ko, v.dur) : 0;
+        double due = pts - early;
+        if (!v.au && !v.shown && !v.dropped) t0 = now_sec() - due;   // no audio: first frame is "now"
 
         // Decoding alone can't keep up: decode less.
         if (!skipping && v.decoded >= 30 && v.t_dec / v.decoded > v.dur * 0.8) {
@@ -365,19 +458,20 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
         // Drop the frame if the next one is already due (unless the screen has
         // been static too long), or if it would exceed the -f cap.
         t = now_sec();
-        double m = media_time(&v, &t0), wait = pts - m;
+        double m = media_time(&v, &t0), wait = due - m;
         double cap = opt.max_fps > 0 ? opt.max_fps : opt.overdrive == OD_ON ? OD_ON_FPS : 0;
-        bool late = m > pts + v.dur && t - last_show < 0.5;
+        bool late = m > due + v.dur && t - last_show < 0.5;
         // cap: time between the starts of shown frames, with half a frame of
         // slack so e.g. 8 fps of 30 fps video isn't rounded down to 7.5
         bool capped = cap > 0 && v.shown && t + (wait > 0 ? wait : 0) - last_start < 1.0 / cap - v.dur / 2;
         if (late || capped) {
             v.dropped++;
+            trace_drop(tr, ko, pts, m - due, late ? 'l' : 'c');
             av_frame_unref(v.frm);
             continue;
         }
         while (!g_stop && !tapped) {   // wait until due, still reacting to taps
-            int left = (int)((pts - media_time(&v, &t0)) * 1000);
+            int left = (int)((due - media_time(&v, &t0)) * 1000);
             if (left <= 0) break;
             tapped = input_tap(left < 20 ? left : 20, &tx, &ty);
         }
@@ -387,6 +481,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
         // not before waiting: kdc usually takes its frame during the wait.)
         if (ko && kdcout_busy(ko) && !(opt.clean_secs > 0 && now_sec() - last_clean >= opt.clean_secs)) {
             v.dropped++;
+            trace_drop(tr, ko, pts, media_time(&v, &t0) - due, 'b');
             av_frame_unref(v.frm);
             continue;
         }
@@ -424,6 +519,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
             if (flash) kdcout_clean(ko);
             v.t_scale += t2 - t1;
             v.t_show += now_sec() - t2;
+            trace_shown(tr, ko, pts, t2 - t1);
         } else if (scr->bpp == 8 && fast &&
             scaler_setup(&v.sc, scr, &v.cv, v.vr, v.frm->width, v.frm->height, v.frm->linesize[0], limited)) {
             v.sc.raw = false;
@@ -460,6 +556,11 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
         keep_last(&v);
     }
 
+    // The last frames went out early: let the sound catch up.
+    while (res == PL_END && early > 0 && v.shown && !g_stop) {
+        int left = (int)((v.pos + v.dur - media_time(&v, &t0)) * 1000);
+        if (left <= 0 || now_sec() - last_show > early + 1 || input_tap(left < 20 ? left : 20, &tx, &ty)) break;
+    }
     if (ko) kdcout_close(ko, opt.verbose);
     double secs = now_sec() - t_start;
     printf("%s: %u frames shown, %u dropped, %.1f fps\n", name, v.shown, v.dropped,
@@ -467,6 +568,8 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
     if (opt.verbose && v.decoded && v.shown)
         fprintf(stderr, "gmplay: avg ms: decode %.1f/frame, draw %.1f + panel wait/refresh %.1f per shown frame\n",
                 1000 * v.t_dec / v.decoded, 1000 * v.t_scale / v.shown, 1000 * v.t_show / v.shown);
+    trace_print(tr);
+    free(tr);
     close_video(&v);
     return res;
 }

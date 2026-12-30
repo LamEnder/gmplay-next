@@ -5,6 +5,10 @@
 
 #include <libavutil/pixdesc.h>
 
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
 bool scaler_supports(int pix_fmt) {
     const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(pix_fmt);
     if (!d || (d->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL | AV_PIX_FMT_FLAG_BITSTREAM |
@@ -54,8 +58,10 @@ bool scaler_setup(Scaler *sc, const Screen *s, const Canvas *c, Rect vr, int sw,
     sc->ioff0 = malloc(sizeof *sc->ioff0 * (size_t)f.w);
     sc->ioff1 = malloc(sizeof *sc->ioff1 * (size_t)f.w);
     sc->iw = malloc((size_t)f.w);
-    sc->cache[0] = malloc((size_t)f.w);
-    sc->cache[1] = malloc((size_t)f.w);
+    sc->cstep = (f.w + 15) & ~15;
+    size_t csize = (size_t)sc->cstep * (c->rot ? SCALE_BLOCK : 1);
+    sc->cache[0] = malloc(csize);
+    sc->cache[1] = malloc(csize);
     bool ok = xi && yi && xw && yw && sc->oi && sc->ow && sc->ioff0 && sc->ioff1 && sc->iw &&
               sc->cache[0] && sc->cache[1];
     for (int r = 0; r < 8 && ok; r++) ok = (sc->thr[r] = malloc((size_t)f.w)) != NULL;
@@ -101,16 +107,89 @@ bool scaler_setup(Scaler *sc, const Screen *s, const Canvas *c, Rect vr, int sw,
     return ok;
 }
 
-// Pass 1: scale source line `n` along the fb row direction into `out`.
+// Pass 1, not rotated: scale source row `n` along the fb row direction into `out`.
 static void scale_line(const Scaler *sc, const uint8_t *src, int n, uint8_t *restrict out) {
     const int32_t *o0 = sc->ioff0, *o1 = sc->ioff1;
     const uint8_t *w = sc->iw, *range = sc->range;
-    const uint8_t *p = sc->rot ? src + n : src + (size_t)n * sc->ls;   // column n / row n
+    const uint8_t *p = src + (size_t)n * sc->ls;
     for (int k = 0; k < sc->fr.w; k++)
         out[k] = range[(p[o0[k]] * (256 - w[k]) + p[o1[k]] * w[k] + 128) >> 8];
 }
 
+// Pass 1, rotated: the same for source columns n0..n0+n-1 at once, column c
+// going to out + c * cstep. Walking down one column at a time touches a new
+// cache line for every pixel; a block of columns reads each one in full.
+static void scale_columns(const Scaler *sc, const uint8_t *src, int n0, int n, uint8_t *restrict out) {
+    const int step = sc->cstep;
+    const uint8_t *range = sc->range;
+    int k = 0;
+#ifdef __ARM_NEON
+    const int nv = n & ~7;   // whole groups of 8 columns; the rest below
+    const uint8x8_t v16 = vdup_n_u8(16), v219 = vdup_n_u8(219), v36 = vdup_n_u8(36);
+    const uint16x8_t v109 = vdupq_n_u16(109);
+    for (; k + 8 <= sc->fr.w; k += 8) {
+        for (int c = 0; c < nv; c += 8) {
+            uint8x8_t r[8];
+            for (int i = 0; i < 8; i++) {
+                const uint8_t *p = src + n0 + c;
+                uint8x8_t a = vld1_u8(p + sc->ioff0[k + i]), b = vld1_u8(p + sc->ioff1[k + i]);
+                uint8x8_t w = vdup_n_u8(sc->iw[k + i]);
+                // a * (256 - w) + b * w: 256 doesn't fit a byte, so a * 256 - a * w + b * w
+                uint16x8_t v = vmlal_u8(vmlsl_u8(vshll_n_u8(a, 8), a, w), b, w);
+                r[i] = vrshrn_n_u16(v, 8);
+                if (sc->limited) {
+                    // range[]: x = v - 16 in 0..219, then (x * 255 + 109) / 219
+                    // = x + (x * 36 + 109) / 219; the division is exact over that range
+                    uint8x8_t x = vmin_u8(vqsub_u8(r[i], v16), v219);
+                    int16x8_t t = vreinterpretq_s16_u16(vmlal_u8(v109, x, v36));
+                    r[i] = vadd_u8(x, vmovn_u16(vreinterpretq_u16_s16(vshrq_n_s16(vqdmulhq_n_s16(t, 19152), 7))));
+                }
+            }
+            // 8x8 transpose: fb row direction (k) becomes contiguous
+            uint8x8x2_t a0 = vtrn_u8(r[0], r[1]), a1 = vtrn_u8(r[2], r[3]);
+            uint8x8x2_t a2 = vtrn_u8(r[4], r[5]), a3 = vtrn_u8(r[6], r[7]);
+            uint16x4x2_t b0 = vtrn_u16(vreinterpret_u16_u8(a0.val[0]), vreinterpret_u16_u8(a1.val[0]));
+            uint16x4x2_t b1 = vtrn_u16(vreinterpret_u16_u8(a0.val[1]), vreinterpret_u16_u8(a1.val[1]));
+            uint16x4x2_t b2 = vtrn_u16(vreinterpret_u16_u8(a2.val[0]), vreinterpret_u16_u8(a3.val[0]));
+            uint16x4x2_t b3 = vtrn_u16(vreinterpret_u16_u8(a2.val[1]), vreinterpret_u16_u8(a3.val[1]));
+            uint32x2x2_t c0 = vtrn_u32(vreinterpret_u32_u16(b0.val[0]), vreinterpret_u32_u16(b2.val[0]));
+            uint32x2x2_t c1 = vtrn_u32(vreinterpret_u32_u16(b1.val[0]), vreinterpret_u32_u16(b3.val[0]));
+            uint32x2x2_t c2 = vtrn_u32(vreinterpret_u32_u16(b0.val[1]), vreinterpret_u32_u16(b2.val[1]));
+            uint32x2x2_t c3 = vtrn_u32(vreinterpret_u32_u16(b1.val[1]), vreinterpret_u32_u16(b3.val[1]));
+            uint8_t *q = out + (size_t)c * step + k;
+            vst1_u8(q, vreinterpret_u8_u32(c0.val[0])); q += step;
+            vst1_u8(q, vreinterpret_u8_u32(c1.val[0])); q += step;
+            vst1_u8(q, vreinterpret_u8_u32(c2.val[0])); q += step;
+            vst1_u8(q, vreinterpret_u8_u32(c3.val[0])); q += step;
+            vst1_u8(q, vreinterpret_u8_u32(c0.val[1])); q += step;
+            vst1_u8(q, vreinterpret_u8_u32(c1.val[1])); q += step;
+            vst1_u8(q, vreinterpret_u8_u32(c2.val[1])); q += step;
+            vst1_u8(q, vreinterpret_u8_u32(c3.val[1]));
+        }
+    }
+    const int kv = k;
+#else
+    const int nv = 0, kv = 0;
+#endif
+    for (k = 0; k < sc->fr.w; k++) {   // leftover columns, then leftover rows of the rest
+        const uint8_t *a = src + n0 + sc->ioff0[k], *b = src + n0 + sc->ioff1[k];
+        unsigned w = sc->iw[k];
+        for (int c = k < kv ? nv : 0; c < n; c++)
+            out[(size_t)c * step + k] = range[(a[c] * (256 - w) + b[c] * w + 128) >> 8];
+    }
+}
+
 static const uint8_t *cached_line(Scaler *sc, const uint8_t *src, int n, int keep) {
+    if (sc->rot) {
+        // Rows need neighbouring columns only, so two alternating blocks do.
+        int blk = n / SCALE_BLOCK, slot = blk & 1, n0 = blk * SCALE_BLOCK;
+        if (sc->tag[slot] != blk) {
+            int left = sc->nsrc - n0;
+            scale_columns(sc, src, n0, left < SCALE_BLOCK ? left : SCALE_BLOCK, sc->cache[slot]);
+            sc->tag[slot] = blk;
+        }
+        return sc->cache[slot] + (size_t)(n - n0) * sc->cstep;
+    }
     if (sc->tag[0] == n) return sc->cache[0];
     if (sc->tag[1] == n) return sc->cache[1];
     int slot = sc->tag[0] == keep ? 1 : 0;   // don't evict the other line this row needs

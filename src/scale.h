@@ -7,9 +7,12 @@
 //
 // Separable, in two passes per framebuffer row:
 //  1. each source line (row, or column when rotated) that's needed is scaled
-//     along the fb row direction once and cached;
+//     along the fb row direction once and cached; rotated, the columns are
+//     done in blocks, so memory is read along the source rows;
 //  2. the fb row is a fixed-weight blend of two cached lines + an ordered
 //     dither threshold compare - straight-line code GCC vectorizes to NEON.
+#define SCALE_BLOCK 32       // source columns scaled together when rotated
+
 typedef struct {
     int sw, sh, ls;          // source size + linesize the tables were built for
     bool limited, rot, gray;
@@ -21,8 +24,10 @@ typedef struct {
     uint8_t *ow;             //   ... and weight of line index+1 (0..255)
     int32_t *ioff0, *ioff1;  // per fb column: source sample offsets within a line
     uint8_t *iw;             //   ... and weight of the second sample
-    uint8_t *cache[2];       // two scaled source lines
+    uint8_t *cache[2];       // two scaled source lines (rotated: two blocks of them)
+    int cstep;               //   ... and the distance between lines in a block
     int tag[2];              // which source line each cache slot holds (-1 = none)
+                             //   (rotated: which block of SCALE_BLOCK columns)
     uint8_t *thr[8];         // black/white dither threshold per fb column, per fb row % 8
     uint8_t range[256];      // limited (16..235) -> full range
 } Scaler;

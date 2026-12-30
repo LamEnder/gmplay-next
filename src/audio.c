@@ -225,6 +225,14 @@ void audio_play(Audio *a, double pos) {
     a->th_alive = pthread_create(&a->th, NULL, audio_thread, a) == 0;
 }
 
+bool audio_started(Audio *a) {
+    if (!a || !a->th_alive) return false;
+    pthread_mutex_lock(&a->mu);
+    bool r = a->t_first != 0;
+    pthread_mutex_unlock(&a->mu);
+    return r;
+}
+
 double audio_clock(Audio *a) {
     if (!a || !a->th_alive) return -1;
     pthread_mutex_lock(&a->mu);

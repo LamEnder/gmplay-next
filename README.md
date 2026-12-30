@@ -161,6 +161,11 @@ gmplay's output to `/mnt/us/gmplay/gmplay.log`.
 To change the default options, edit the `OPTS=""` line in `gmplay.sh`, for
 example `OPTS="-o"` to turn on overdrive.
 
+`NICE` in the same file gives gmplay priority over the Kindle's background apps
+while it runs (default -10; 0 turns it off). They share one CPU core: without it, the
+home screen and a metrics upload cost a 24 fps video about 80 frames in two
+minutes (PW4).
+
 With SSH access (e.g. USBNetwork) you can also copy files with `scp -O` and run
 `/mnt/us/gmplay/gmplay` directly.
 
@@ -235,7 +240,7 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-m` | Mute. |
 | `-a MS` | Audio output delay to compensate for (Bluetooth). Default 150. |
 | `-S` | Use the slower generic scaler (for troubleshooting). |
-| `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`). Needs the pulse waveform installed; falls back to FBInk otherwise. |
+| `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or `split` / `a2` for its overlapped mode. All but `a2` need the pulse waveform installed; falls back to FBInk otherwise. |
 | `-T` | Touch test: draws a dot wherever you tap. |
 | `-v` | Verbose: device info, file info and timing statistics. |
 
@@ -302,6 +307,25 @@ On a PW4 (Bad Apple, 30 s):
 > effect on the panel is unknown. It has been run on one PW4 (firmware
 > 5.18.1.1.1). A reboot always restores the stock waveform. Read the
 > [kdc README](https://github.com/LamEnder/kindle-kdc) before enabling it.
+
+**Overlapped mode** (`-K split` or `-K a2`, black/white only) is newer and
+faster: it starts the next update while earlier ones are still running. In
+kdc's own full-screen test scene on the same PW4 it shows about 23 new frames/s;
+it has not been measured with video in gmplay yet.
+
+| `KDC_PRESET` | Waveform | |
+|---|---|---|
+| `a2` | stock | whole A2 changes; use this one for video |
+| `a2-plain` | stock | `a2` without the black repaint: pale outlines stay in black areas, but the picture needs less look-ahead (0.3 s instead of about 1.2 s at 13 °C) |
+| `split` | custom, loaded for the session | small motion is driven in short pieces that can turn back. Left artifacts and uneven motion in video on a PW4 |
+
+Both look a little ahead in the video: a change starts early, so the picture is
+on time although a pixel needs ~0.25-0.3 s in a cool room, and changes too brief
+for the panel are skipped instead of leaving slivers behind. Very quick flashes
+and thin, fast details are lost that way.
+
+The transcoder makes 12 fps files by default, and no mode can show more frames
+than the file has. For this mode transcode with a higher rate, e.g. `-f 24`.
 
 To use it, set `KDC_PRESET` in `documents/gmplay.sh`, e.g.
 `KDC_PRESET="pw4_install3_video.doses"` (the best-tested video preset). The

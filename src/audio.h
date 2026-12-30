@@ -18,3 +18,5 @@ void audio_halt(Audio *a);               // stop immediately
 
 // Position (secs) of what's being heard right now, or < 0 if not playing.
 double audio_clock(Audio *a);
+// Sound is really coming out (audio_play takes a moment to get there).
+bool audio_started(Audio *a);
