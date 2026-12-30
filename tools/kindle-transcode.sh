@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Transcode videos into the format that's cheapest for gmplay to play on a
-# Kindle: 12 fps, 360p, grayscale, H.264 tuned for fast decoding. The audio is
+# Kindle: 30 fps, 360p, grayscale, H.264 tuned for fast decoding. The audio is
 # kept as it is whenever gmplay can play it, so it loses no quality.
 #
 #   usage: tools/kindle-transcode.sh [options] FILE...
 #
-#   -f FPS     frame rate (default 12; sources that are already slower keep theirs)
+#   -f FPS     frame rate (default 30; sources that are already slower keep theirs)
+#              use 12 without kdc's overlapped mode
 #   -H PIXELS  height (default 360; smaller sources are not upscaled)
 #   -c CODEC   h264 (default) or mpeg4 (lightest to decode, ~1/3 bigger files)
-#   -q N       quality: x264 CRF for h264 (default 22), qscale for mpeg4
+#   -q N       quality: x264 CRF for h264 (default 20), qscale for mpeg4
 #              (default 4); lower = better + bigger
+#   -m RATE    highest H.264 video bitrate, averaged over 1 s (default 1800k;
+#              0 = no limit)
 #   -a MODE    audio: auto (default) copies AAC/MP3 mono or stereo audio
 #              unchanged and re-encodes anything else; copy always copies;
 #              aac always re-encodes
@@ -19,9 +22,10 @@
 #   -y         overwrite existing outputs (default: skip them)
 #
 # Why these defaults (measured on a Kindle PaperWhite 4, see README.md
-# "Preparing videos"): the e-ink screen shows at most ~11 frames/s, so frames
-# above 12 fps are decoded and thrown away; -tune fastdecode needs ~40% less
-# CPU per frame; the Kindle is grayscale, so color only costs bits and time.
+# "Preparing videos"): kdc's overlapped mode shows 30 frames/s; -tune fastdecode
+# needs ~40% less CPU per frame; the bitrate limit keeps busy scenes decodable in
+# time (a 133 s 30 fps clip dropped 34 frames without it, 0 at 1800k); the Kindle
+# is grayscale, so color only costs bits and time.
 # Audio: decoding and re-encoding already-compressed audio adds a second round
 # of artefacts (signal-to-distortion vs. the source: 16 dB at 128k, 26 dB at
 # 256k, lossless when copied), while the Kindle's cost to play the original is
@@ -31,17 +35,18 @@
 # peak several dB over full scale once downmixed.
 set -euo pipefail
 
-fps=12 height=360 codec=h264 quality="" audio=auto abitrate=256k outdir=kindle-videos overwrite=0
+fps=30 height=360 codec=h264 quality="" maxrate=1800k audio=auto abitrate=256k outdir=kindle-videos overwrite=0
 
 # Prints the header comment, up to the "Why these defaults" notes.
 usage() { awk 'NR > 1 && /^# Why/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit "${1:-0}"; }
 
-while getopts "f:H:c:q:a:b:no:yh" opt; do
+while getopts "f:H:c:q:m:a:b:no:yh" opt; do
     case $opt in
         f) fps=$OPTARG ;;
         H) height=$OPTARG ;;
         c) codec=$OPTARG ;;
         q) quality=$OPTARG ;;
+        m) maxrate=$OPTARG ;;
         a) audio=$OPTARG ;;
         b) abitrate=$OPTARG ;;
         n) audio=none ;;
@@ -59,7 +64,8 @@ for tool in ffmpeg ffprobe; do
 done
 
 case $codec in
-    h264)  vopts=(-c:v libx264 -preset slow -crf "${quality:-22}" -tune fastdecode) ;;
+    h264)  vopts=(-c:v libx264 -preset slower -crf "${quality:-20}" -tune fastdecode -bf 0 -refs 1)
+           [ "$maxrate" = 0 ] || vopts+=(-maxrate "$maxrate" -bufsize "$maxrate") ;;
     mpeg4) vopts=(-c:v mpeg4 -q:v "${quality:-4}") ;;
     *) echo "error: codec must be h264 or mpeg4" >&2; exit 2 ;;
 esac

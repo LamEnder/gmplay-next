@@ -47,10 +47,11 @@ tools/kindle-transcode.sh -c mpeg4 my-video.mkv      # lightest on the Kindle's 
 
 | Option | Default | Effect |
 |---|---|---|
-| `-f FPS` | 12 | Frame rate. Use 24 for kdc's [overlapped mode](#kdc-per-pixel-drive). Sources that are already slower keep theirs. |
+| `-f FPS` | 30 | Frame rate. Use 12 without kdc's [overlapped mode](#kdc-per-pixel-drive). Sources that are already slower keep theirs. |
 | `-H PIXELS` | 360 | Height. Smaller sources are not upscaled. |
 | `-c CODEC` | `h264` | `h264`, or `mpeg4` (easiest to decode, files ~1/3 bigger). |
-| `-q N` | 22 / 4 | Quality: x264 CRF for `h264`, qscale for `mpeg4`. Lower = better and bigger. |
+| `-m RATE` | `1800k` | Highest H.264 video bitrate, averaged over 1 s, so busy scenes still decode in time. `0` = no limit. |
+| `-q N` | 20 / 4 | Quality: x264 CRF for `h264`, qscale for `mpeg4`. Lower = better and bigger. |
 | `-a MODE` | `auto` | Audio: `auto` copies AAC/MP3 mono or stereo audio unchanged and re-encodes anything else; `copy` always copies; `aac` always re-encodes. |
 | `-b RATE` | `256k` | AAC bitrate when re-encoding. |
 | `-n` | | No audio. |
@@ -64,8 +65,9 @@ Then copy the files from `kindle-videos/` into `videos/` on the Kindle.
 For a source with AAC or MP3 audio (most downloads), the audio is copied as is:
 
 ```sh
-ffmpeg -i input.mp4 -vf "fps=12,scale=-2:360,format=gray,format=yuv420p" \
-       -c:v libx264 -preset slow -crf 22 -tune fastdecode \
+ffmpeg -i input.mp4 -vf "fps=30,scale=-2:360,format=gray,format=yuv420p" \
+       -c:v libx264 -preset slower -crf 20 -tune fastdecode -bf 0 -refs 1 \
+       -maxrate 1800k -bufsize 1800k \
        -c:a copy output.mp4
 ```
 
@@ -80,10 +82,11 @@ downmixed the default way (8.6 dB SI-SDR as heard); with these steps it peaks at
 
 | Part | Why |
 |---|---|
-| `fps=12` | **The biggest saving.** Without kdc's [overlapped mode](#kdc-per-pixel-drive) (use 24 for that) the screen shows at most ~11 frames/s (5 with plain refreshes), so higher frame rates are decoded only to be thrown away. A 60 fps source at 60 fps costs over 4× the CPU. |
+| `fps=30` | Matches kdc's [overlapped mode](#kdc-per-pixel-drive). Without that mode use 12, **the biggest saving**: the screen shows at most ~11 frames/s (5 with plain refreshes), so higher frame rates are decoded only to be thrown away. A 60 fps source at 60 fps costs over 4× the CPU. |
 | `scale=-2:360` | 360 pixels tall, width to match. 480p already costs ~65% more CPU; the screen dithers the picture anyway. |
 | `format=gray,format=yuv420p` | Drops the color (the Kindle is grayscale) but keeps a standard 8-bit format. Saves a little decode time, and the bits go into detail instead of color. Also avoids 10-bit output, which some FFmpeg builds produce and which decodes much more slowly. |
-| `-c:v libx264 -preset slow -crf 22` | H.264 at good quality and a small size. Raise `-crf` (e.g. 26) for smaller files. |
+| `-c:v libx264 -preset slower -crf 20 -bf 0 -refs 1` | H.264 at good quality and a small size. Raise `-crf` (e.g. 26) for smaller files. |
+| `-maxrate 1800k -bufsize 1800k` | Limits busy scenes, which cost the most to decode. A 133 s, 30 fps clip with sound dropped 34 frames without the limit and none with it. |
 | `-tune fastdecode` | Turns off H.264 features that are expensive to decode (CABAC, deblocking, weighted prediction): ~40% less CPU per frame. |
 | `-c:a copy` | Keeps the original audio: no quality loss. Re-encoding already-compressed audio adds a second round of artefacts: against the source's own audio, a 128 kb/s AAC re-encode measured 16 dB signal-to-distortion, 256 kb/s 26 dB. Playing the original costs the Kindle little; the sound goes out at 48 kHz, so 48 kHz audio isn't resampled at all. |
 
@@ -104,7 +107,7 @@ against the source (1.0 = identical).
 | H.264 fastdecode, 480p, 30 fps | 388 | 9.1 MB | 0.972 |
 | H.264 fastdecode, 30 fps | 237 | 6.1 MB | 0.968 |
 | H.264 fastdecode, 15 fps | 133 | 4.8 MB | 0.974 |
-| **H.264 fastdecode, 12 fps, gray** (default) | **100** | **3.8 MB** | **0.978** |
+| **H.264 fastdecode, 12 fps, gray** (`-f 12`, CRF 22) | **100** | **3.8 MB** | **0.978** |
 | **MPEG-4, 12 fps, gray** (`-c mpeg4`) | **65** | 5.1 MB | 0.968 |
 | MPEG-2, 30 fps | 139 | 12.6 MB | 0.968 |
 | MJPEG, 30 fps | 159 | 18.8 MB | 0.971 |
@@ -325,8 +328,8 @@ On a PW4 (Bad Apple, 30 s):
 
 **Overlapped mode** (`-K split` or `-K a2`, black/white only) is newer and
 faster: it starts the next update while earlier ones are still running, so it needs
-more than 12 fps from the file: transcode with `-f 24`. `a2` on the same PW4,
-15-17 °C, normal CPU speed:
+more than 12 fps from the file (the transcoder makes 30 by default). `a2` on the
+same PW4, 15-17 °C, normal CPU speed:
 
 | Video | Frames dropped |
 |---|---|
@@ -337,8 +340,9 @@ more than 12 fps from the file: transcode with `-f 24`. `a2` on the same PW4,
 Fast motion still smears: a pixel takes about 0.2 s to change at 16 °C.
 
 These were measured without sound. With Bluetooth sound the Kindle's own audio and
-Bluetooth services take about a fifth of the CPU, so transcode with `-f 24 -c mpeg4`,
-which takes about a third less CPU to decode. With sound, 24 fps: the Endfield trailer
+Bluetooth services take about a fifth of the CPU, so keep the transcoder's bitrate limit. With it the Endfield trailer
+dropped no frames as H.264 at 30 fps with sound. MPEG-4 (`-c mpeg4`) takes about a
+third less CPU to decode. Before the limit and later speed-ups, with sound at 24 fps, the Endfield trailer
 dropped 1 of 2192 frames as MPEG-4 and 11% as H.264, the Robin & Kafka teaser 3% as H.264.
 
 | `KDC_PRESET` | Waveform | |
@@ -352,8 +356,8 @@ on time although a pixel needs ~0.25-0.3 s in a cool room, and changes too brief
 for the panel are skipped instead of leaving slivers behind. Very quick flashes
 and thin, fast details are lost that way.
 
-The transcoder makes 12 fps files by default, and no mode can show more frames
-than the file has. For this mode transcode with a higher rate, e.g. `-f 24`.
+The transcoder makes 30 fps files by default, which this mode can show. No mode
+can show more frames than the file has.
 
 To use it, set `KDC_PRESET` in `documents/gmplay.sh`, e.g.
 `KDC_PRESET="pw4_install3_video.doses"` (the best-tested video preset). The
@@ -473,7 +477,7 @@ file is committed, so normal builds don't need Pillow.
 
 | Problem | Fix |
 |---|---|
-| Video lags behind the sound / looks like slow motion | The file is too heavy to decode. Convert it with [`tools/kindle-transcode.sh`](#preparing-videos-transcoding) (12 fps, 360p). Check with `-v`. |
+| Video lags behind the sound / looks like slow motion | The file is too heavy to decode. Convert it with [`tools/kindle-transcode.sh`](#preparing-videos-transcoding) (360p; add `-f 12` without overlapped mode). Check with `-v`. |
 | No sound | Connect Bluetooth headphones in the Kindle settings before starting gmplay. `-v` prints "no audio output connected" if none is found. |
 | Sound and picture out of sync | Adjust `-a` (default 150 ms). |
 | Ghosting (faint traces of earlier frames) | Use `-c 30` for a cleaning refresh every 30 seconds. |
