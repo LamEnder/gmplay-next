@@ -5,14 +5,17 @@ video files (MP4, MKV, WebM, AVI, …) with sound over Bluetooth headphones,
 and has a touch interface: a file browser and a tap-to-pause control overlay.
 
 On a PaperWhite 4, an optional and experimental [overlapped mode](#overlapped-mode-30-fps)
-plays 30 fps video in black and white, with sound. It is off by default; the normal
-modes show about 5 to 10 frames per second.
+plays 30 fps video in black and white, with sound. It uses the Kindle's own waveform, so
+there is nothing to install. It is off by default; the normal modes show about 5 to
+10 frames per second. It has also played a video at 30 fps on a
+[PaperWhite 5](#paperwhite-5), so far without sound.
 
 gmplay 2 builds on geekmaster's original **gmplay 1.5a** (2012), which played
 pre-converted `.gmv` streams. The original source is kept in
 `src/gmplay-1.5a.c`, and `.gmv` files still play.
 
-Tested on a Kindle PaperWhite 4 (firmware 5.18.1.1.1). It targets the
+Tested on a Kindle PaperWhite 4 (firmware 5.18.1.1.1), and briefly on a
+PaperWhite 5. It targets the
 `kindlehf` platform (firmware 5.16.3 and later).
 
 ---
@@ -145,7 +148,7 @@ You need a jailbroken Kindle on firmware 5.16.3 or later (`kindlehf`).
 1. Download `gmplay-next-<version>-kindlehf.zip` from the
    [Releases page](https://github.com/LamEnder/gmplay-next/releases).
 2. Connect the Kindle over USB and unzip the file into the root of the Kindle
-   drive. This creates `gmplay/` (with the optional [kdc](#kdc-per-pixel-drive)
+   drive. This creates `gmplay/` (with the optional [kdc](#kdc-faster-video)
    tools in `gmplay/kdc/`), `documents/gmplay.sh` and an empty `videos/`
    folder.
 3. Eject the Kindle. **gmplay** now appears in the library.
@@ -256,7 +259,7 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-m` | Mute. |
 | `-a MS` | Audio output delay to compensate for (Bluetooth). Default 150. |
 | `-S` | Use the slower generic scaler (for troubleshooting). |
-| `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or in its [overlapped mode](#overlapped-mode-30-fps) with `a2`, `a2-plain` or `split`. All but `a2` and `a2-plain` need the pulse waveform installed; falls back to FBInk otherwise. |
+| `-K PRESET` | Play video through [kdc](#kdc-faster-video) in its [overlapped mode](#overlapped-mode-30-fps) with `a2` (recommended) or `a2-plain`, which need nothing installed. `split` and the calibrated presets of the pulse modes (`.doses`) need the custom pulse waveform. Falls back to FBInk otherwise. |
 | `-p PICTURE` | With `-K a2` or `split`: `plain` (default), `sharp` (more detail) or `clear` (sharper still, with more depth, finer dots and no visible grid; slightly more smear). |
 | `-d PERCENT` | With `-K a2` or `split`: depth of the picture, 100 (none) to 220. Darkens midtones and shadows, which otherwise come out too bright. Default 125 with `-p clear`, else 100. |
 | `-s PERCENT` | With `-K a2` or `split`: sharpness of the picture, 0 (none) to 200, in steps of about 6. Default 200 with `-p clear`, 100 with `sharp`, 0 with `plain`. |
@@ -312,35 +315,40 @@ starts or resumes.
 Glitches happen where a refresh is overtaken by the next one. Pick a different
 cap with `-o -f N`.
 
-Overdrive is for the normal (FBInk) screen refresh. With [kdc](#kdc-per-pixel-drive)
+Overdrive is for the normal (FBInk) screen refresh. With [kdc](#kdc-faster-video)
 it does nothing: kdc never makes gmplay wait, and its overlapped mode does the same
 job without glitches. If kdc can't start, gmplay falls back to FBInk and overdrive
 works again.
 
-### kdc (per-pixel drive)
+### kdc (faster video)
 
 With `-K`, video goes through **kdc** ([kindle-kdc](https://github.com/LamEnder/kindle-kdc)),
 which updates only the pixels that need to change instead of refreshing whole
 frames. It has two kinds of modes:
 
+- The **overlapped mode** (`a2`) uses the Kindle's own waveform and reaches 30 fps.
+  This is the one to use.
+- The older **pulse modes** (`.doses` presets) load a custom waveform while the video
+  plays. They are slower and only work on the PaperWhite 4.
+
 | `KDC_PRESET` | Waveform | Frame rate (PW4) | |
 |---|---|---|---|
-| `a2` | stock | **up to 30 fps** | [overlapped mode](#overlapped-mode-30-fps), the one to use for video |
+| `a2` | stock | **up to 30 fps** | [overlapped mode](#overlapped-mode-30-fps), recommended |
 | `a2-plain` | stock | not measured at 30 fps | `a2` without the black repaint: pale outlines stay in black areas, but the picture needs less look-ahead (0.3 s instead of about 1.2 s at 13 °C) |
 | `split` | custom | not measured at 30 fps | overlapped, with small motion driven in short pieces. Left artifacts and uneven motion in video on a PW4 |
-| `*.doses`, e.g. `pw4_install3_video.doses` | custom | ~11 fps | pulse drive with a calibrated preset; use 12 fps files |
+| `*.doses`, e.g. `pw4_install3_video.doses` | custom | ~11 fps | pulse mode with a calibrated preset; use 12 fps files |
 
 > [!WARNING]
-> **Experimental, Kindle PaperWhite 4 only, off by default.** Fast refresh and
-> custom waveforms can cause image retention, and the long-term effect on the
-> panel is unknown. It has been run on one PW4 (firmware 5.18.1.1.1), which froze
+> **Experimental, off by default.** Fast refresh, and the custom waveform of the
+> pulse modes and `split`, can cause image retention, and the long-term effect on the
+> panel is unknown. It has been run on one PW5 and one PW4 (firmware 5.18.1.1.1); the PW4 froze
 > once during a video in the overlapped mode, for an unknown reason, and needed a
 > forced restart (hold the power button for about 40 seconds). A reboot always
 > restores the stock waveform and settings. Read the
 > [kdc README](https://github.com/LamEnder/kindle-kdc) before enabling it.
 
 To turn kdc on, set `KDC_PRESET` in `documents/gmplay.sh`. The launcher then pauses
-the Kindle UI, installs the pulse waveform if the mode needs one, plays, and puts
+the Kindle UI, loads the pulse waveform if the mode needs it (`a2` doesn't), plays, and puts
 everything back. If kdc can't start, gmplay plays with FBInk. The pause overlay
 always uses FBInk: kdc is closed while it shows. The kdc tools and presets are in
 `/mnt/us/gmplay/kdc/`; release zips include them.
@@ -381,6 +389,17 @@ Limits of the panel remain: fast motion smears, since a pixel takes 0.1-0.2 s to
 change. gmplay looks ahead in the video and starts each change early, so the picture
 is on time, and skips changes that are too brief for the panel. Very quick flashes and
 thin, fast details are lost that way.
+
+### PaperWhite 5
+
+The overlapped mode has played one 640×360, 30 fps H.264 video on one PW5: 51 s
+without a break, with no frame dropped and one merged. This needs a build
+with a kdc version that supports the PW5; **the 2.2.0 release doesn't have it**.
+
+- Sound hasn't been tested there, and neither has the launcher `documents/gmplay.sh`
+  with `KDC_PRESET` set.
+- `a2` doesn't even out black areas there yet, and `-w` is untested.
+- `split` and the `.doses` presets don't work on the PW5; gmplay then plays with FBInk.
 
 ### Checking a file
 

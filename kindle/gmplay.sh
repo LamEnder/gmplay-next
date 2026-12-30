@@ -15,13 +15,15 @@ VIDEO_DIR=/mnt/us/videos
 OPTS=""   # e.g. "-g" grayscale, "-c 30" de-ghost every 30s, "-o" overdrive ("-O" max; both unused with KDC_PRESET), "-f 8" fps cap,
           #      "-m" mute, "-a 250" audio delay in ms if sound and picture are out of sync
 
-# kdc (per-pixel pulse drive, faster video): name of a preset in $KDC_DIR,
-# e.g. "pw4_install1.doses" (fast) or "pw4_install1_long6.doses" (deeper
-# blacks, slower). Empty = normal FBInk refresh. The pulse waveform is
-# installed for the session and the stock waveform restored afterwards.
-# Or an overlapped black/white mode: "a2" (needs no custom waveform),
-# "a2-plain" (the same without evening out black areas), or
-# "split" (experimental: leaves artifacts in video).
+# kdc (faster video). Empty = normal FBInk refresh. Otherwise one of:
+#   "a2"        recommended: overlapped black/white updates, up to 30 fps, with
+#               the Kindle's own waveform (nothing gets installed)
+#   "a2-plain"  the same without evening out black areas
+#   "split"     experimental, PW4 only: leaves artifacts in video
+#   a preset in $KDC_DIR for the older, slower pulse modes, PW4 only, e.g.
+#               "pw4_install3_video.doses" (use 12 fps files)
+# "split" and the presets load a custom pulse waveform for the session; the
+# stock waveform is restored afterwards.
 KDC_DIR=$GMPLAY_DIR/kdc
 KDC_PRESET=""
 
