@@ -4,7 +4,11 @@ A video player for jailbroken Kindles with e-ink screens. It plays ordinary
 video files (MP4, MKV, WebM, AVI, …) with sound over Bluetooth headphones,
 and has a touch interface: a file browser and a tap-to-pause control overlay.
 
-gmplay 2.0 builds on geekmaster's original **gmplay 1.5a** (2012), which played
+On a PaperWhite 4, an optional and experimental [overlapped mode](#overlapped-mode-30-fps)
+plays 30 fps video in black and white, with sound. It is off by default; the normal
+modes show about 5 to 10 frames per second.
+
+gmplay 2 builds on geekmaster's original **gmplay 1.5a** (2012), which played
 pre-converted `.gmv` streams. The original source is kept in
 `src/gmplay-1.5a.c`, and `.gmv` files still play.
 
@@ -40,14 +44,18 @@ like slow motion.
 Needs [FFmpeg](https://ffmpeg.org/) on your computer.
 
 ```sh
-tools/kindle-transcode.sh my-video.mkv               # -> kindle-videos/my-video.mp4
+tools/kindle-transcode.sh my-video.mkv               # -> kindle-videos/my-video.mp4, 30 fps
+tools/kindle-transcode.sh -f 12 my-video.mkv         # for the normal modes (no KDC_PRESET)
 tools/kindle-transcode.sh ~/Downloads/*.mp4          # several at once
 tools/kindle-transcode.sh -c mpeg4 my-video.mkv      # lightest on the Kindle's CPU
 ```
 
+**The default of 30 fps is for the overlapped mode.** If you haven't turned that on,
+use `-f 12`.
+
 | Option | Default | Effect |
 |---|---|---|
-| `-f FPS` | 30 | Frame rate. Use 12 without kdc's [overlapped mode](#kdc-per-pixel-drive). Sources that are already slower keep theirs. |
+| `-f FPS` | 30 | Frame rate. Use 12 without kdc's [overlapped mode](#overlapped-mode-30-fps). Sources that are already slower keep theirs. |
 | `-H PIXELS` | 360 | Height. Smaller sources are not upscaled. |
 | `-c CODEC` | `h264` | `h264`, or `mpeg4` (easiest to decode, files ~1/3 bigger). |
 | `-m RATE` | `1800k` | Highest H.264 video bitrate, averaged over 1 s, so busy scenes still decode in time. `0` = no limit. |
@@ -82,7 +90,7 @@ downmixed the default way (8.6 dB SI-SDR as heard); with these steps it peaks at
 
 | Part | Why |
 |---|---|
-| `fps=30` | Matches kdc's [overlapped mode](#kdc-per-pixel-drive). Without that mode use 12, **the biggest saving**: the screen shows at most ~11 frames/s (5 with plain refreshes), so higher frame rates are decoded only to be thrown away. A 60 fps source at 60 fps costs over 4× the CPU. |
+| `fps=30` | Matches kdc's [overlapped mode](#overlapped-mode-30-fps). Without that mode use 12, **the biggest saving**: the screen shows at most ~11 frames/s (5 with plain refreshes), so higher frame rates are decoded only to be thrown away. A 60 fps source at 60 fps costs over 4× the CPU. |
 | `scale=-2:360` | 360 pixels tall, width to match. 480p already costs ~65% more CPU; the screen dithers the picture anyway. |
 | `format=gray,format=yuv420p` | Drops the color (the Kindle is grayscale) but keeps a standard 8-bit format. Saves a little decode time, and the bits go into detail instead of color. Also avoids 10-bit output, which some FFmpeg builds produce and which decodes much more slowly. |
 | `-c:v libx264 -preset slower -crf 20 -bf 0 -refs 1` | H.264 at good quality and a small size. Raise `-crf` (e.g. 26) for smaller files. |
@@ -98,7 +106,8 @@ For the lightest load, replace the video codec options with `-c:v mpeg4 -q:v 4`
 Kindle PaperWhite 4, 30 s of a 1080p 60 fps trailer, every variant 640×360 with
 the same audio. *CPU* is decoding time per second of video on the Kindle
 (lower leaves more for drawing, audio and kdc). *Quality* is luma SSIM
-against the source (1.0 = identical).
+against the source (1.0 = identical). Measured with gmplay 2.1, before H.264 and
+MPEG-4 decoding got faster, and without a bitrate limit: use it to compare formats.
 
 | Encoding | CPU (ms/s) | Size (30 s) | Quality |
 |---|---|---|---|
@@ -113,7 +122,7 @@ against the source (1.0 = identical).
 | MJPEG, 30 fps | 159 | 18.8 MB | 0.971 |
 | VP8, 30 fps | 242 | 3.9 MB | 0.940 |
 
-Played in gmplay with overdrive on: the 60 fps file showed **1.8 frames/s** and
+Played with overdrive on, without kdc: the 60 fps file showed **1.8 frames/s** and
 fell behind the sound; both 12 fps files showed **12.0 frames/s with no frames
 dropped**.
 
@@ -162,7 +171,8 @@ the file browser. It creates `/mnt/us/videos/` if it doesn't exist and writes
 gmplay's output to `/mnt/us/gmplay/gmplay.log`.
 
 To change the default options, edit the `OPTS=""` line in `gmplay.sh`, for
-example `OPTS="-o"` to turn on overdrive.
+example `OPTS="-o"` to turn on overdrive. For 30 fps video on a PaperWhite 4, see
+[overlapped mode](#overlapped-mode-30-fps).
 
 `NICE` in the same file gives gmplay priority over the Kindle's background apps
 while it runs (default -10; 0 turns it off). They share one CPU core: without it, the
@@ -246,7 +256,7 @@ files, it plays them in order and exits. `-` reads a `.gmv` stream from stdin.
 | `-m` | Mute. |
 | `-a MS` | Audio output delay to compensate for (Bluetooth). Default 150. |
 | `-S` | Use the slower generic scaler (for troubleshooting). |
-| `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or `split` / `a2` for its overlapped mode. All but `a2` need the pulse waveform installed; falls back to FBInk otherwise. |
+| `-K PRESET` | Play video through [kdc](#kdc-per-pixel-drive) with a calibrated preset (`.doses`), or in its [overlapped mode](#overlapped-mode-30-fps) with `a2`, `a2-plain` or `split`. All but `a2` and `a2-plain` need the pulse waveform installed; falls back to FBInk otherwise. |
 | `-p PICTURE` | With `-K a2` or `split`: `plain` (default), `sharp` (more detail) or `clear` (sharp, with finer dots and no visible grid; slightly more smear). |
 | `-z PERCENT` | Picture size, 50 to 100 (default). A smaller picture updates faster: on the PW4 with `-K a2`, a full-size 16:9 video takes the display driver about as long per update as a 30 fps frame lasts, so 30 fps needs about 90. |
 | `-w CELSIUS` | With `-K a2`: on a cool panel (12 °C and up), change dots as fast as at this temperature (15 to 24). Less smear, but too fast a change could look washed out; `21` looked best on a PW4 at 14 °C. Off by default. |
@@ -307,65 +317,67 @@ works again.
 
 ### kdc (per-pixel drive)
 
-With `-K`, video goes through **kdc**, a per-pixel pulse-drive controller
-([kindle-kdc](https://github.com/LamEnder/kindle-kdc)). It doesn't refresh whole frames
-with A2: a custom short "pulse" waveform drives only the pixels that still
-need to change, up to ~10 times a second, and it never makes gmplay wait.
-On a PW4 (Bad Apple, 30 s):
+With `-K`, video goes through **kdc** ([kindle-kdc](https://github.com/LamEnder/kindle-kdc)),
+which updates only the pixels that need to change instead of refreshing whole
+frames. It has two kinds of modes:
 
-| | Panel updates | New frames/s | Contrast / ghosting |
+| `KDC_PRESET` | Waveform | Frame rate (PW4) | |
 |---|---|---|---|
-| FBInk A2 | 136 | 4.6 | baseline |
-| kdc, `pw4_install3_video.doses` | 303 | **10.9** | better contrast, less ghosting, smoother motion |
+| `a2` | stock | **up to 30 fps** | [overlapped mode](#overlapped-mode-30-fps), the one to use for video |
+| `a2-plain` | stock | not measured at 30 fps | `a2` without the black repaint: pale outlines stay in black areas, but the picture needs less look-ahead (0.3 s instead of about 1.2 s at 13 °C) |
+| `split` | custom | not measured at 30 fps | overlapped, with small motion driven in short pieces. Left artifacts and uneven motion in video on a PW4 |
+| `*.doses`, e.g. `pw4_install3_video.doses` | custom | ~11 fps | pulse drive with a calibrated preset; use 12 fps files |
 
 > [!WARNING]
-> **Experimental, Kindle PaperWhite 4 only, off by default.** kdc loads a
-> custom waveform into the display controller for the session. Custom
-> waveforms and fast refresh can cause image retention, and the long-term
-> effect on the panel is unknown. It has been run on one PW4 (firmware
-> 5.18.1.1.1). A reboot always restores the stock waveform. Read the
+> **Experimental, Kindle PaperWhite 4 only, off by default.** Fast refresh and
+> custom waveforms can cause image retention, and the long-term effect on the
+> panel is unknown. It has been run on one PW4 (firmware 5.18.1.1.1), which froze
+> once during a video in the overlapped mode, for an unknown reason, and needed a
+> forced restart (hold the power button for about 40 seconds). A reboot always
+> restores the stock waveform and settings. Read the
 > [kdc README](https://github.com/LamEnder/kindle-kdc) before enabling it.
 
-**Overlapped mode** (`-K split` or `-K a2`, black/white only) is newer and
-faster: it starts the next update while earlier ones are still running, so it needs
-more than 12 fps from the file (the transcoder makes 30 by default). `a2` on the
-same PW4, 15-17 °C, normal CPU speed:
+To turn kdc on, set `KDC_PRESET` in `documents/gmplay.sh`. The launcher then pauses
+the Kindle UI, installs the pulse waveform if the mode needs one, plays, and puts
+everything back. If kdc can't start, gmplay plays with FBInk. The pause overlay
+always uses FBInk: kdc is closed while it shows. The kdc tools and presets are in
+`/mnt/us/gmplay/kdc/`; release zips include them.
 
-| Video | Frames dropped |
-|---|---|
-| Robin & Kafka teaser, 24 fps, first 54 s | 0.7% |
-| Endfield trailer, 24 fps, first 39 s | 3% |
-| Bad Apple, 30 fps, first 57 s | 6% (24.7 fps shown) |
+### Overlapped mode (30 fps)
 
-Fast motion still smears: a pixel takes about 0.2 s to change at 16 °C.
+It starts the next update while earlier ones are still running, so the panel can
+follow a 30 fps video although each pixel takes longer than a frame to change.
+These settings in `documents/gmplay.sh` worked best on a PW4 in a cool room:
 
-These were measured without sound. With Bluetooth sound the Kindle's own audio and
-Bluetooth services take about a fifth of the CPU, so keep the transcoder's bitrate limit. With it the Endfield trailer
-dropped no frames as H.264 at 30 fps with sound. MPEG-4 (`-c mpeg4`) takes about a
-third less CPU to decode. Before the limit and later speed-ups, with sound at 24 fps, the Endfield trailer
-dropped 1 of 2192 frames as MPEG-4 and 11% as H.264, the Robin & Kafka teaser 3% as H.264.
+```sh
+OPTS="-p clear -z 90 -w 21"
+KDC_PRESET="a2"
+```
 
-| `KDC_PRESET` | Waveform | |
-|---|---|---|
-| `a2` | stock | whole A2 changes; use this one for video |
-| `a2-plain` | stock | `a2` without the black repaint: pale outlines stay in black areas, but the picture needs less look-ahead (0.3 s instead of about 1.2 s at 13 °C) |
-| `split` | custom, loaded for the session | small motion is driven in short pieces that can turn back. Left artifacts and uneven motion in video on a PW4 |
+- `-p clear`: more detail, with fine dots.
+- `-z 90`: a slightly smaller picture, which 30 fps needs.
+- `-w 21`: less smear when the panel is below 21 °C. Leave it out if the picture
+  looks washed out.
 
-Both look a little ahead in the video: a change starts early, so the picture is
-on time although a pixel needs ~0.25-0.3 s in a cool room, and changes too brief
-for the panel are skipped instead of leaving slivers behind. Very quick flashes
-and thin, fast details are lost that way.
+Use files from `kindle-transcode.sh` with its default settings. Measured like this on
+a PW4, with Bluetooth sound and the panel at 14-15 °C, 640×360 H.264:
 
-The transcoder makes 30 fps files by default, which this mode can show. No mode
-can show more frames than the file has.
+| Video | Frames played | Dropped by gmplay | Merged on the panel |
+|---|---|---|---|
+| Endfield trailer, 30 fps | 3,932 | 0 | 1 |
+| Robin & Kafka teaser, 30 fps | 2,063 | 0 | 4 |
+| Sunna teaser, 24 fps | 1,127 | 0 | 1 |
 
-To use it, set `KDC_PRESET` in `documents/gmplay.sh`, e.g.
-`KDC_PRESET="pw4_install3_video.doses"` (the best-tested video preset). The
-kdc tools and presets live in `/mnt/us/gmplay/kdc/` (`kdc-pulse.sh`,
-`kdc-session.sh`, `kdc-wfm`, `*.doses`); release zips include them. The
-launcher pauses the Kindle UI, installs the pulse waveform, plays, restores the
-stock waveform and resumes the UI. If the install fails, it plays with FBInk.
-The pause overlay still uses FBInk: kdc is closed while it shows.
+A *merged* frame came too soon after the one before it and was shown together with the next.
+
+The Endfield trailer is close to what the CPU can do: without the transcoder's
+bitrate limit it dropped 34 frames. If a video still drops frames, use a lower
+limit (e.g. `-m 1600k`) or `-c mpeg4`, which takes less CPU to decode.
+
+Limits of the panel remain: fast motion smears, since a pixel takes 0.1-0.2 s to
+change. gmplay looks ahead in the video and starts each change early, so the picture
+is on time, and skips changes that are too brief for the panel. Very quick flashes and
+thin, fast details are lost that way.
 
 ### Checking a file
 
@@ -381,7 +393,18 @@ If **decode** is above about 70–80% of the frame time (1000 ÷ the video's
 frame rate: 42 ms at 24 fps, 33 ms at 30 fps), or you see **decoder too slow**,
 the file is too heavy: [transcode it](#preparing-videos-transcoding) with `tools/kindle-transcode.sh`.
 The example above is a 720p file (72.5 ms against a 42 ms budget). A 360p file
-decodes in under 10 ms per frame.
+decodes in about 10 ms per frame.
+
+With kdc, the log also says what the panel made of the frames, with or without `-v`:
+
+```
+gmplay: panel: 3913 frames due, 3878 shown (2538 late), 34 unchanged, 1 merged into the next, start 45 ms (max 110)
+gmplay: draw: 3932 frames, 7.1 ms on average, 912 handed over more than 8 ms late (max 64)
+Arknights Tangtang 30fps H264 light.mp4: 3932 frames shown, 0 dropped, 29.2 fps
+```
+
+*Dropped* frames were decoded too late, *merged* ones came too fast for the panel, and
+*unchanged* ones looked the same as the frame before.
 
 ---
 
@@ -431,8 +454,8 @@ tests/run-host-tests.sh
 ```
 
 Runs on the build machine (native `gcc`, with sanitizers). It checks the fast
-scaler against a reference implementation. Run it after changing
-`src/scale.c`.
+scaler against a reference implementation, and the clock that times frames to the
+sound. Run it after changing `src/scale.c` or `src/smooth.h`.
 
 ### Font
 
@@ -449,6 +472,8 @@ file is committed, so normal builds don't need Pillow.
 | `src/main.c` | Options, startup and shutdown, browser / playlist loop |
 | `src/player.c` | Decoding, frame timing, pause overlay, seeking |
 | `src/audio.c` | Audio thread and output |
+| `src/smooth.h` | Even clock that follows the sound position |
+| `src/kdcout.c` | Video output through kdc |
 | `src/scale.c` | Fast scale + dither + rotate into the framebuffer |
 | `src/screen.c` | Framebuffer, e-ink refreshes (via FBInk), canvas rotation |
 | `src/browser.c` | File browser and delete dialog |
@@ -469,7 +494,10 @@ file is committed, so normal builds don't need Pillow.
   through Amazon's mixer (`audiomgrd`). gmplay decodes audio on its own thread
   and pipes 48 kHz stereo PCM (what Bluetooth gets, so the mixer needn't
   convert it) into `gst-launch-0.10 fdsrc ! mixersink`, the
-  streaming client the firmware ships. Video timing follows the audio position.
+  streaming client the firmware ships. Video timing follows the audio position,
+  smoothed because the raw one moves in jumps.
+- **Decoding:** FFmpeg is patched (`scripts/ffmpeg/`) to decode only the gray part of
+  H.264 and MPEG-4 and to use the CPU's small cache better.
 
 ---
 
@@ -481,6 +509,9 @@ file is committed, so normal builds don't need Pillow.
 | No sound | Connect Bluetooth headphones in the Kindle settings before starting gmplay. `-v` prints "no audio output connected" if none is found. |
 | Sound and picture out of sync | Adjust `-a` (default 150 ms). |
 | Ghosting (faint traces of earlier frames) | Use `-c 30` for a cleaning refresh every 30 seconds. |
+| Smear behind fast motion in overlapped mode | Partly the panel's limit. In a cool room, `-w 21` shortens it. |
+| 30 fps video is choppy, about 5 to 10 fps | The overlapped mode is off: see [how to turn it on](#overlapped-mode-30-fps), or transcode with `-f 12`. |
+| The Kindle freezes | Hold the power button for about 40 seconds until it restarts. Keep `/mnt/us/gmplay/gmplay.log` from before you open gmplay again if you want to report it. |
 | Glitches with overdrive | Use `-o` instead of `-O`, or a lower cap such as `-o -f 6`. |
 | Taps land in the wrong place | Run `gmplay -T`, then set `GMPLAY_TOUCH` (see [options](#command-line-options)). |
 | A video doesn't appear in the browser | Check its extension is in the [supported list](#supported-formats), and that it is in `/mnt/us/videos/`. |
@@ -493,11 +524,13 @@ Logs: `/mnt/us/gmplay/gmplay.log` when started from the scriptlet.
 ## License
 
 The gmplay source is under the MIT license (see [`LICENSE`](LICENSE)):
-gmplay 1.5a is Copyright (C) 2012 geekmaster, gmplay 2.0 is Copyright (C) 2026
+gmplay 1.5a is Copyright (C) 2012 geekmaster, gmplay 2 is Copyright (C) 2026
 LamEnder.
 
 The built binary statically links:
 
 - **FBInk** — GPL-3.0. A distributed gmplay binary is therefore under GPL-3.0.
-- **FFmpeg** — LGPL-2.1 or later (this build uses no GPL-only parts).
+- **FFmpeg** — LGPL-2.1 or later (this build uses no GPL-only parts), with the
+  patches in `scripts/ffmpeg/`.
+- **kdc**, if built in — MIT.
 - The UI font, **DejaVu Sans**, is under the Bitstream Vera license.
