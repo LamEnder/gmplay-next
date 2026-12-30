@@ -65,11 +65,15 @@ if [ -n "$KDC_PRESET" ] && [ -x "$KDC_DIR/kdc-pulse.sh" ] && { [ "$KDC_PRESET" =
         else
             echo "gmplay.sh: kdc install failed, using FBInk"
         fi
-        nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS $KOPT "$VIDEO_DIR"
+        # If it crashed, the Kindle must not go on thinking that sound is playing
+        # (it would never let Bluetooth sleep).
+        nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS $KOPT "$VIDEO_DIR" ||
+            dbus-send --system --type=signal /default com.lab126.playermgr.playermgrPlaybackStopped
         [ -n "$INSTALLED" ] && "$KDC_DIR/kdc-pulse.sh" restore
         "$KDC_DIR/kdc-session.sh" resume
     ) > "$GMPLAY_DIR/gmplay.log" 2>&1 &
 else
     # Detach so the library UI isn't left waiting on us.
-    nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS "$VIDEO_DIR" > "$GMPLAY_DIR/gmplay.log" 2>&1 &
+    { nice -n "$NICE" "$GMPLAY_DIR/gmplay" $OPTS "$VIDEO_DIR" ||
+        dbus-send --system --type=signal /default com.lab126.playermgr.playermgrPlaybackStopped; } > "$GMPLAY_DIR/gmplay.log" 2>&1 &
 fi

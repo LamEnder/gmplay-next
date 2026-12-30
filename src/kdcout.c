@@ -85,10 +85,12 @@ uint8_t *kdcout_begin(KdcOut *o, int *stride) {
     return kdc_frame_begin(o->k, 0);
 }
 
-void kdcout_publish(KdcOut *o, Rect r) {
+void kdcout_publish(KdcOut *o, Rect r, double late) {
     kdc_rect_t d = { r.x, r.y, r.w, r.h };
-    kdc_frame_publish(o->k, &d, 1);
+    kdc_frame_publish_late(o->k, &d, 1, late * 1000);
 }
+
+double kdcout_slack(KdcOut *o) { return kdc_slack_ms(o->k) / 1000; }
 
 void kdcout_clean(KdcOut *o) { kdc_clean(o->k); }
 
@@ -109,7 +111,8 @@ KdcOut *kdcout_open(const Screen *s, const char *preset, bool gray, bool verbose
 }
 void kdcout_close(KdcOut *o, bool verbose) { (void)o; (void)verbose; }
 uint8_t *kdcout_begin(KdcOut *o, int *stride) { (void)o; *stride = 0; return NULL; }
-void kdcout_publish(KdcOut *o, Rect r) { (void)o; (void)r; }
+void kdcout_publish(KdcOut *o, Rect r, double late) { (void)o; (void)r; (void)late; }
+double kdcout_slack(KdcOut *o) { (void)o; return 0; }
 void kdcout_clean(KdcOut *o) { (void)o; }
 void kdcout_skip(KdcOut *o) { (void)o; }
 void kdcout_why(KdcOut *o, double *busy_ms, double *worst_ms, int *updates) { (void)o; *busy_ms = *worst_ms = 0; *updates = 0; }

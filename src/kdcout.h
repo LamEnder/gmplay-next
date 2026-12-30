@@ -21,7 +21,10 @@ void kdcout_close(KdcOut *o, bool verbose);
 // Frame buffer in fb orientation (width = s->w, *stride bytes per row).
 // All buffers start white; only ever draw inside the same video rect.
 uint8_t *kdcout_begin(KdcOut *o, int *stride);
-void kdcout_publish(KdcOut *o, Rect fb_rect);
+// late: seconds after its due time; the overlapped modes queue frames and can
+// still show it on time if that is less than kdcout_slack().
+void kdcout_publish(KdcOut *o, Rect fb_rect, double late);
+double kdcout_slack(KdcOut *o);
 // kdc hasn't taken the last frame yet: skip preparing another one (saves the
 // single CPU core for decoding and for kdc's planner).
 bool kdcout_busy(KdcOut *o);

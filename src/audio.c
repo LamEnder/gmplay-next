@@ -36,6 +36,7 @@ struct Audio {
     volatile bool run;
     pid_t pid;
     int fd;
+    bool told;               // the Kindle knows that something is playing
 
     pthread_mutex_t mu;      // guards the clock fields below
     double start_pos;        // media time playback (re)started at
@@ -120,6 +121,16 @@ static int spawn_sink(Audio *a) {
     return 0;
 }
 
+// The firmware disconnects Bluetooth 20 minutes after connecting unless its
+// own player reports playback, so report ours the same way (sending it with
+// lipc-send-event fails: the name belongs to the running player).
+static void tell_playing(Audio *a, bool on) {
+    if (a->told == on) return;
+    a->told = on;
+    if (system(on ? "dbus-send --system --type=signal /default com.lab126.playermgr.playermgrPlaybackStarted >/dev/null 2>&1"
+                  : "dbus-send --system --type=signal /default com.lab126.playermgr.playermgrPlaybackStopped >/dev/null 2>&1")) {}
+}
+
 // Write all of buf to gst; false if we were stopped or the pipe broke.
 static bool write_all(Audio *a, const uint8_t *buf, size_t n) {
     while (n && a->run) {
@@ -165,6 +176,8 @@ static bool send_frame(Audio *a, AVFrame *f) {
 static void *audio_thread(void *arg) {
     Audio *a = arg;
     while (a->run) {
+        // Once the pipeline is full, so this can't delay the sound.
+        if (!a->told && a->written > BYTES_PER_SEC) tell_playing(a, true);
         int e = av_read_frame(a->fmt, a->pkt);
         if (e < 0) {   // end of file: drain decoder + resampler, then let gst play it out
             avcodec_send_packet(a->dec, NULL);
@@ -200,6 +213,7 @@ void audio_halt(Audio *a) {
     a->fd = -1;
     if (a->pid > 0) waitpid(a->pid, NULL, 0);
     a->pid = 0;
+    tell_playing(a, false);
 }
 
 void audio_play(Audio *a, double pos) {

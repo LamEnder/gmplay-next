@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -15,6 +16,12 @@
 #include "kdcout.h"
 #include "scale.h"
 #include "ui.h"
+
+// Frames decoded ahead, so that a hard scene or a busy moment doesn't stop the
+// picture: up to a second of video, within a memory limit.
+#define QUEUE_FRAMES 32
+#define QUEUE_BYTES (16 << 20)
+#define PREFILL_SECS 0.5       // longest wait for it before playback starts
 
 typedef struct {
     AVFormatContext *fmt;
@@ -27,6 +34,10 @@ typedef struct {
     double tb, dur, length;
     int64_t start;
     bool flushed;
+    struct { AVFrame *f; double pts, dec; } q[QUEUE_FRAMES];
+    int q_first, q_n, q_max;
+    int q_end;             // what next_frame returned instead of a frame
+    bool q_ended;
     double pos;            // pts of the frame on screen (secs)
     double next_pts;       // fallback pts for frames without timestamps
     Canvas cv;
@@ -35,6 +46,7 @@ typedef struct {
     bool kdc;              // kdc drives the panel: overdrive (FBInk only) doesn't apply
     bool sound_waits;       // see start_clock
     double t_sound;
+    bool sound_out;
     Scaler sc;             // fast luma->fb path
     // stats (seconds)
     double t_dec, t_scale, t_show;
@@ -53,10 +65,10 @@ static void fmt_time(char *buf, size_t n, double t) {
     else snprintf(buf, n, "%d:%02d", m, s % 60);
 }
 
-// Get the next decoded video frame into v->frm. 1 = frame, 0 = end, <0 = error.
-static int next_frame(Video *v) {
+// Get the next decoded video frame into f. 1 = frame, 0 = end, <0 = error.
+static int next_frame(Video *v, AVFrame *f) {
     for (;;) {
-        int e = avcodec_receive_frame(v->dec, v->frm);
+        int e = avcodec_receive_frame(v->dec, f);
         if (e >= 0) {
             v->decoded++;
             return 1;
@@ -98,15 +110,59 @@ static void keep_last(Video *v) {
     av_frame_move_ref(v->last, v->frm);
 }
 
+// Decodes one more frame into the queue. false: it is full, or no more frames.
+static bool queue_fill(Video *v) {
+    if (v->q_ended || v->q_n == v->q_max) return false;
+    double t = now_sec();
+    int i = (v->q_first + v->q_n) % QUEUE_FRAMES;
+    int e = next_frame(v, v->q[i].f);   // not v->frm: that may be waiting to be shown
+    double dec = now_sec() - t;
+    v->t_dec += dec;
+    if (e <= 0) {
+        v->q_ended = true;
+        v->q_end = e;
+        return false;
+    }
+    v->q[i].pts = frame_pts(v, v->q[i].f);
+    v->q[i].dec = dec;
+    v->q_n++;
+    return true;
+}
+
+// Next frame in order into v->frm, like next_frame.
+static int queue_take(Video *v, double *pts, double *dec) {
+    if (!v->q_n && !queue_fill(v)) return v->q_end;
+    int i = v->q_first;
+    av_frame_move_ref(v->frm, v->q[i].f);
+    *pts = v->q[i].pts;
+    *dec = v->q[i].dec;
+    v->q_first = (i + 1) % QUEUE_FRAMES;
+    v->q_n--;
+    return 1;
+}
+
+static void queue_clear(Video *v) {
+    for (int i = 0; i < QUEUE_FRAMES; i++) av_frame_unref(v->q[i].f);
+    v->q_first = v->q_n = 0;
+    v->q_ended = false;
+}
+
+// Before the clock starts: decoding is then ahead from the first frame on.
+static void queue_prefill(Video *v) {
+    double t = now_sec();
+    while (now_sec() - t < PREFILL_SECS && queue_fill(v)) {}
+}
+
 static void seek_to(Video *v, double target) {
     if (v->length > 0 && target > v->length - 1) target = v->length - 1;
     if (target < 0) target = 0;
     int64_t ts = v->start + (int64_t)(target / v->tb);
     if (av_seek_frame(v->fmt, v->vidx, ts, AVSEEK_FLAG_BACKWARD) < 0) return;
     avcodec_flush_buffers(v->dec);
+    queue_clear(v);
     v->flushed = false;
     // Decode forward from the keyframe to the requested time.
-    while (next_frame(v) > 0) {
+    while (next_frame(v, v->frm) > 0) {
         double pts = frame_pts(v, v->frm);
         if (pts >= target - v->dur / 2) {
             keep_last(v);
@@ -240,6 +296,7 @@ static void close_video(Video *v) {
     sws_freeContext(v->sws);
     av_frame_free(&v->frm);
     av_frame_free(&v->last);
+    for (int i = 0; i < QUEUE_FRAMES; i++) av_frame_free(&v->q[i].f);
     av_packet_free(&v->pkt);
     avcodec_free_context(&v->dec);
     avformat_close_input(&v->fmt);
@@ -274,10 +331,16 @@ static int open_video(App *app, Video *v, const char *path, const char **why) {
     v->pkt = av_packet_alloc();
     v->frm = av_frame_alloc();
     v->last = av_frame_alloc();
+    for (int i = 0; i < QUEUE_FRAMES; i++) v->q[i].f = av_frame_alloc();
 
     v->tb = av_q2d(v->st->time_base);
     v->start = v->st->start_time != AV_NOPTS_VALUE ? v->st->start_time : 0;
     v->dur = v->st->avg_frame_rate.num > 0 ? 1.0 / av_q2d(v->st->avg_frame_rate) : 1.0 / 25;
+    double size = v->dec->width * (double)v->dec->height * 1.5, most = QUEUE_BYTES / (size > 1 ? size : 1);
+    v->q_max = (int)(1 / v->dur + 0.5);
+    if (v->q_max > most) v->q_max = (int)most;
+    if (v->q_max > QUEUE_FRAMES) v->q_max = QUEUE_FRAMES;
+    if (v->q_max < 1) v->q_max = 1;
     v->length = v->fmt->duration > 0 ? (double)v->fmt->duration / AV_TIME_BASE
               : v->st->duration > 0 ? v->st->duration * v->tb : 0;
 
@@ -301,7 +364,7 @@ static int open_video(App *app, Video *v, const char *path, const char **why) {
 }
 
 // How long audio_play takes until sound comes out; measured at each start.
-static double sound_lag = 0.5;
+static double sound_lag = 0.05;
 
 // Current media time: the audio position when there's sound (video follows
 // audio), else wall clock. *t0 tracks wall-time-of-pts-0 so we can fall back
@@ -309,13 +372,18 @@ static double sound_lag = 0.5;
 static double media_time(Video *v, double *t0) {
     if (v->sound_waits) {   // lead-in of start_clock: wall clock until sound is out
         double m = now_sec() - *t0;
-        if (v->t_sound == 0 && m >= -sound_lag) {
+        // audio_clock starts opt.av_delay below 0: begin that much sooner, so
+        // the clock doesn't jump when the sound takes over.
+        if (v->t_sound == 0 && m >= -sound_lag - opt.av_delay) {
             v->t_sound = now_sec();
             audio_play(v->au, 0);
         }
         bool started = v->t_sound > 0 && audio_started(v->au);
-        if (started) sound_lag = now_sec() - v->t_sound;
-        if (!started && m < 3) return m;
+        if (started && !v->sound_out) {
+            sound_lag = now_sec() - v->t_sound;
+            v->sound_out = true;
+        }
+        if (m < (started ? 0 : 3)) return m;
         v->sound_waits = false;
     }
     double c = audio_clock(v->au);
@@ -331,6 +399,7 @@ static double media_time(Video *v, double *t0) {
 static void start_clock(Video *v, double *t0, double from) {
     *t0 = now_sec() - from;
     v->t_sound = 0;
+    v->sound_out = false;
     v->sound_waits = v->au && from < 0;
     if (!v->sound_waits) audio_play(v->au, from);
 }
@@ -421,6 +490,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
     bool skipping = false, tapped = false;
     double early = 0;   // the picture runs this far ahead of the sound (kdc look-ahead)
     early = ko ? kdcout_lead(ko, v.dur) : 0;
+    queue_prefill(&v);
     start_clock(&v, &t0, -early);
     int tx, ty;
     for (;;) {
@@ -433,18 +503,16 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
             if (opt.kdc_preset) ko = kdcout_open(scr, opt.kdc_preset, opt.gray, opt.verbose);
             v.kdc = ko != NULL;
             // Resume from the frame on screen; the sound was behind it.
+            queue_prefill(&v);
             start_clock(&v, &t0, v.pos - early);
             last_show = last_start = last_clean = now_sec();
             continue;
         }
 
-        double t = now_sec();
-        int r = next_frame(&v);
-        double dec = now_sec() - t;
-        v.t_dec += dec;
+        double t, pts = 0, dec = 0;
+        int r = queue_take(&v, &pts, &dec);
         if (r == 0) break;
         if (r < 0) { res = PL_ERROR; break; }
-        double pts = frame_pts(&v, v.frm);
         if (tr && pts >= 0 && pts < TRACE_LINES * TRACE_SECS) tr->sum[(int)(pts / TRACE_SECS)].dec += (float)(dec * 1000);
         early = ko ? kdcout_lead(ko, v.dur) : 0;
         double due = pts - early;
@@ -459,11 +527,14 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
         }
 
         // Drop the frame if the next one is already due (unless the screen has
-        // been static too long), or if it would exceed the -f cap.
+        // been static too long), or if it would exceed the -f cap. kdc's queue
+        // can still show later ones on time, so short delays cost nothing.
+        double slack = ko ? kdcout_slack(ko) : 0;
+        if (slack < v.dur) slack = v.dur;
         t = now_sec();
         double m = media_time(&v, &t0), wait = due - m;
         double cap = opt.max_fps > 0 ? opt.max_fps : opt.overdrive == OD_ON && !ko ? OD_ON_FPS : 0;
-        bool late = m > due + v.dur && t - last_show < 0.5;
+        bool late = m > due + slack && t - last_show < 0.5;
         // cap: time between the starts of shown frames, with half a frame of
         // slack so e.g. 8 fps of 30 fps video isn't rounded down to 7.5
         bool capped = cap > 0 && v.shown && t + (wait > 0 ? wait : 0) - last_start < 1.0 / cap - v.dur / 2;
@@ -476,12 +547,18 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
         while (!g_stop && !tapped) {   // wait until due, still reacting to taps
             int left = (int)((due - media_time(&v, &t0)) * 1000);
             if (left <= 0) break;
-            tapped = input_tap(left < 20 ? left : 20, &tx, &ty);
+            // Time to spare: decode ahead. Where kdc can still show this frame
+            // on time afterwards, any spare time will do.
+            bool room = slack > v.dur || left > 1500 * v.t_dec / (v.decoded + 1);
+            tapped = room && queue_fill(&v) ? input_tap(0, &tx, &ty) : input_tap(left < 20 ? left : 20, &tx, &ty);
         }
 
         // kdc still holds the previous frame at this one's due time: drop it
         // before spending the single CPU core on scaling it. (Checked here,
         // not before waiting: kdc usually takes its frame during the wait.)
+        // With a queue there is time to let it finish first.
+        while (ko && slack > v.dur && !g_stop && kdcout_busy(ko) && media_time(&v, &t0) < due + slack)
+            nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
         if (ko && kdcout_busy(ko) && !(opt.clean_secs > 0 && now_sec() - last_clean >= opt.clean_secs)) {
             v.dropped++;
             trace_drop(tr, ko, pts, media_time(&v, &t0) - due, 'b');
@@ -489,6 +566,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
             continue;
         }
 
+        double behind = media_time(&v, &t0) - due;
         t = last_start = now_sec();
         bool flash = opt.clean_secs > 0 && t - last_clean >= opt.clean_secs;
         enum present_mode mode = flash ? PRESENT_FLASH : PRESENT_VIDEO;
@@ -518,7 +596,7 @@ PlayResult player_run(App *app, const char *path, bool has_prev, bool has_next) 
                 fr = canvas_rect_to_fb(&v.cv, v.vr);
             }
             double t2 = now_sec();
-            kdcout_publish(ko, fr);
+            kdcout_publish(ko, fr, behind);
             if (flash) kdcout_clean(ko);
             v.t_scale += t2 - t1;
             v.t_show += now_sec() - t2;

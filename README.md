@@ -212,6 +212,9 @@ If sound and picture are out of sync, adjust the delay with `-a`: increase it
 (e.g. `-a 250`) if the sound comes after the picture, decrease it if the sound
 comes first.
 
+The Kindle disconnects Bluetooth 20 minutes after it connected unless it knows that
+something is playing. gmplay reports its playback, so this doesn't happen during a video.
+
 ### Other apps
 
 While gmplay runs, it pauses the Kindle interface and KOReader so they can't
@@ -276,6 +279,10 @@ E-ink screens are slow: a full-screen black-and-white refresh takes around
 130–170 ms on a PaperWhite 4. gmplay drops video frames to keep up with the
 sound; it never slows the sound down.
 
+Up to a second of video is decoded ahead, so a short hard scene or a busy moment
+doesn't cost frames. The buffer is filled for up to half a second before playback
+starts or resumes.
+
 ### Overdrive
 
 | Mode | How | Frame rate (PW4, 360p) | Glitches |
@@ -325,6 +332,11 @@ more than 12 fps from the file: transcode with `-f 24`. `a2` on the same PW4,
 | Bad Apple, 30 fps, first 57 s | 6% (24.7 fps shown) |
 
 Fast motion still smears: a pixel takes about 0.2 s to change at 16 °C.
+
+These were measured without sound. With Bluetooth sound the Kindle's own audio and
+Bluetooth services take about a fifth of the CPU, so transcode with `-f 24 -c mpeg4`,
+which takes about a third less CPU to decode. With sound, 24 fps: the Endfield trailer
+dropped 1 of 2192 frames as MPEG-4 and 11% as H.264, the Robin & Kafka teaser 3% as H.264.
 
 | `KDC_PRESET` | Waveform | |
 |---|---|---|
