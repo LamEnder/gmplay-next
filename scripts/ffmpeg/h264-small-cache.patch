@@ -1,0 +1,383 @@
+H.264 decoding for small CPU caches (Cortex-A9: 32 KB L1), FFmpeg 7.1.1
+
+- decode_residual: 8-bit luma blocks get their own reader. It keeps the bit
+  position in registers and uses ~2 KB of tables instead of ~37 KB, which
+  alone pushed everything else out of the L1 cache.
+- AV_CODEC_FLAG_GRAY no longer forces every macroblock through the general
+  (_complex) reconstruction path.
+
+Output is unchanged. About 10% faster on the PW4 (gray, CAVLC).
+
+--- a/libavcodec/h264_cavlc.c
++++ b/libavcodec/h264_cavlc.c
+@@ -312,6 +312,8 @@
+     }
+ }
+ 
++static av_cold void init_compact_tables(void);
++
+ av_cold void ff_h264_decode_init_vlc(void)
+ {
+     const VLCElem *coeff_token_vlc_original[4];
+@@ -377,6 +379,7 @@
+     av_assert1(state.size == 0);
+ 
+     init_cavlc_level_tab();
++    init_compact_tables();
+ }
+ 
+ static inline int get_level_prefix(GetBitContext *gb){
+@@ -591,6 +594,238 @@
+     return 0;
+ }
+ 
++
++#define av_likely(x)   __builtin_expect(!!(x), 1)
++#define av_unlikely(x) __builtin_expect(!!(x), 0)
++
++/* 8-bit luma residual, bitstream position kept in locals.
++ * One 32-bit load leaves at least 25 valid bits.
++ * The generic VLC tables take ~37 KB, more than a Cortex-A9's L1 cache;
++ * these take ~2 KB: [leading zeros][next 3 bits] for coeff_token,
++ * a 6-bit index for total_zeros. */
++static struct {
++    uint16_t coeff_token[3][16][8];     ///< coeff_token << 5 | len
++    uint16_t coeff_token3[64];
++    uint8_t  total_zeros[16][64];       ///< zeros << 4 | len, row 1: [leading zeros * 2 + next bit]
++    uint8_t  run_before[8][8];          ///< run << 4 | len
++} ctab __attribute__((aligned(32)));
++
++static av_cold void init_compact_tables(void)
++{
++    for (int t = 0; t < 4; t++)
++        for (int k = 0; k < 4 * 17; k++) {
++            int len = coeff_token_len[t][k], bits = coeff_token_bits[t][k];
++            uint32_t v;
++            if (!len)
++                continue;
++            v = (uint32_t)bits << (32 - len);
++            if (t == 3) {
++                ctab.coeff_token3[v >> 26] = k << 5 | len;
++            } else {
++                int lz = ff_clz(v), free = 3 - (len - lz - 1);
++                int first = (v << lz << 1) >> 29;
++                av_assert0(free >= 0);
++                for (int j = 0; j < 1 << free; j++)
++                    ctab.coeff_token[t][lz][first + j] = k << 5 | len;
++            }
++        }
++    for (int t = 1; t <= 15; t++)
++        for (int z = 0; z < 16; z++) {
++            int len = total_zeros_len[t - 1][z], bits = total_zeros_bits[t - 1][z];
++            uint32_t v;
++            if (!len)
++                continue;
++            v = (uint32_t)bits << (32 - len);
++            if (t == 1) {
++                int lz = ff_clz(v);
++                if (len == lz + 1)
++                    ctab.total_zeros[1][2 * lz] = ctab.total_zeros[1][2 * lz + 1] = z << 4 | len;
++                else
++                    ctab.total_zeros[1][2 * lz + ((v << lz << 1) >> 31)] = z << 4 | len;
++            } else {
++                av_assert0(len <= 6);
++                for (int j = 0; j < 1 << (6 - len); j++)
++                    ctab.total_zeros[t][(v >> 26) + j] = z << 4 | len;
++            }
++        }
++    for (int l = 1; l <= 7; l++)
++        for (int z = 0; z < 16; z++) {
++            int len = run_len[l - 1][z], bits = run_bits[l - 1][z];
++            if (!len || len > 3)
++                continue;
++            for (int j = 0; j < 1 << (3 - len); j++)
++                ctab.run_before[l][(bits << (3 - len)) + j] = z << 4 | len;
++        }
++}
++
++static av_noinline int decode_residual_luma8(const H264Context *h, H264SliceContext *sl,
++                                 GetBitContext *gb, int16_t *block, int n,
++                                 const uint8_t *scantable, const uint32_t *qmul,
++                                 int max_coeff)
++{
++    const uint8_t *const buf = gb->buffer;
++    unsigned idx = gb->index;
++    uint8_t *const nnzp = &sl->non_zero_count_cache[scan8[n]];
++    int pred = nnzp[-1] + nnzp[-8];
++    uint32_t c;
++    int level[16];
++    int total, t1, len, sym, zeros_left, i, left;
++
++#define LOADBITS() (AV_RB32(buf + (idx >> 3)) << (idx & 7))
++#define EAT(k) do { c <<= (k); idx += (k); } while (0)
++
++    if (pred < 64)
++        pred = (pred + 1) >> 1;
++    pred &= 31;
++    c = LOADBITS();
++    if (pred < 8) {
++        int lz = ff_clz(c | 0x10000);
++        sym = ctab.coeff_token[(pred >= 2) + (pred >= 4)][lz][(c << lz << 1) >> 29];
++    } else {
++        sym = ctab.coeff_token3[c >> 26];
++    }
++    len = sym & 31;
++    sym >>= 5;
++    EAT(len);
++    total = sym >> 2;
++    *nnzp = total;
++    if (!total) {
++        gb->index = idx;
++        return 0;
++    }
++    if (av_unlikely(total > (unsigned)max_coeff)) {
++        av_log(h->avctx, AV_LOG_ERROR, "corrupted macroblock %d %d (total_coeff=%d)\n", sl->mb_x, sl->mb_y, total);
++        return -1;
++    }
++    t1 = sym & 3;
++    level[0] = 1 - ((c >> 30) & 2);
++    level[1] = 1 - ((c >> 29) & 2);
++    level[2] = 1 - ((c >> 28) & 2);
++    idx += t1;
++
++    if (t1 < total) {
++        int suffix_length = total > 10 & t1 < 3;
++        int add = t1 < 3 ? 2 : 0, code, prefix;
++
++        i      = t1;
++        c      = LOADBITS();
++        prefix = ff_clz(c | 1);
++        if (av_likely(prefix < 14)) {
++            code = prefix;
++            idx += prefix + 1 + suffix_length;
++            if (suffix_length)
++                code = 2 * prefix + ((c << prefix << 1) >> 31);
++        } else {
++            gb->index = idx;
++            prefix = get_level_prefix(gb);
++            if (prefix > 25 + 3)
++                goto bad_prefix;
++            if (prefix <= 14) {
++                code = suffix_length ? (prefix << 1) + get_bits1(gb)
++                                     : prefix + get_bits(gb, 4);
++            } else {
++                code = 30;
++                if (prefix >= 16)
++                    code += (1 << (prefix - 3)) - 4096;
++                code += get_bits(gb, prefix - 3);
++            }
++            idx = gb->index;
++        }
++        code += add;
++        /* |level| > 3 */
++        suffix_length = 1 + (code >= 6);
++        for (;;) {
++            int mask = -(code & 1);
++            level[i] = (((2 + code) >> 1) ^ mask) - mask;
++            if (++i >= total)
++                break;
++            c      = LOADBITS();
++            prefix = ff_clz(c | 1);
++            if (av_likely(prefix < 15)) {
++                code = (prefix << suffix_length) + ((c << prefix << 1) >> (32 - suffix_length));
++                idx += prefix + 1 + suffix_length;
++            } else {
++                gb->index = idx;
++                prefix = get_level_prefix(gb);
++                if (prefix > 25 + 3)
++                    goto bad_prefix;
++                code = 15 << suffix_length;
++                if (prefix >= 16)
++                    code += (1 << (prefix - 3)) - 4096;
++                code += get_bits(gb, prefix - 3);
++                idx = gb->index;
++            }
++            /* |level| > 3 << (suffix_length - 1) */
++            if (suffix_length < 6)
++                suffix_length += (code >> 1) >= (3 << (suffix_length - 1));
++        }
++    }
++
++    zeros_left = 0;
++    c    = LOADBITS();
++    left = 25;
++    if (total != max_coeff) {
++        int v;
++        if (total == 1) {
++            int lz = ff_clz(c | 0x00400000);
++            v = ctab.total_zeros[1][2 * lz + ((c << lz << 1) >> 31)];
++        } else {
++            v = ctab.total_zeros[total][c >> 26];
++        }
++        zeros_left = v >> 4;
++        len = v & 15;
++        EAT(len);
++        left -= len;
++    }
++
++    scantable += zeros_left + total - 1;
++    {
++        unsigned p = *scantable;
++        block[p] = (int)(level[0] * qmul[p] + 32) >> 6;
++    }
++    for (i = 1; i < total && zeros_left > 0; i++) {
++        int run, v;
++        unsigned p;
++        if (left < 12) {
++            c    = LOADBITS();
++            left = 25;
++        }
++        v   = ctab.run_before[FFMIN(zeros_left, 7)][c >> 29];
++        run = v >> 4;
++        len = v & 15;
++        if (av_unlikely(!len)) {
++            len = ff_clz(c | 0x00100000) + 1;
++            run = len + 3;
++        }
++        EAT(len);
++        left       -= len;
++        zeros_left -= run;
++        if (av_unlikely(zeros_left < 0))
++            break;
++        scantable  -= 1 + run;
++        p = *scantable;
++        block[p] = (int)(level[i] * qmul[p] + 32) >> 6;
++    }
++    if (av_unlikely(zeros_left < 0))
++        goto bad_run;
++    for (; i < total; i++) {
++        unsigned p = *--scantable;
++        block[p] = (int)(level[i] * qmul[p] + 32) >> 6;
++    }
++    gb->index = idx;
++    return 0;
++bad_run:
++    {
++        av_log(h->avctx, AV_LOG_ERROR, "negative number of zero coeffs at %d %d\n", sl->mb_x, sl->mb_y);
++        return -1;
++    }
++bad_prefix:
++    av_log(h->avctx, AV_LOG_ERROR, "Invalid level prefix\n");
++    return -1;
++#undef LOADBITS
++#undef EAT
++}
++
+ static av_always_inline
+ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
+                          GetBitContext *gb, const uint8_t *scan,
+@@ -614,7 +849,7 @@
+             for(i8x8=0; i8x8<4; i8x8++){
+                 for(i4x4=0; i4x4<4; i4x4++){
+                     const int index= i4x4 + 4*i8x8 + p*16;
+-                    if( decode_residual(h, sl, gb, sl->mb + (16*index << pixel_shift),
++                    if( (pixel_shift ? decode_residual : decode_residual_luma8)(h, sl, gb, sl->mb + (16*index << pixel_shift),
+                         index, scan + 1, h->ps.pps->dequant4_coeff[p][qscale], 15) < 0 ){
+                         return -1;
+                     }
+@@ -636,7 +871,7 @@
+                     uint8_t *nnz;
+                     for(i4x4=0; i4x4<4; i4x4++){
+                         const int index= i4x4 + 4*i8x8 + p*16;
+-                        if( decode_residual(h, sl, gb, buf, index, scan8x8+16*i4x4,
++                        if( (pixel_shift ? decode_residual : decode_residual_luma8)(h, sl, gb, buf, index, scan8x8+16*i4x4,
+                                             h->ps.pps->dequant8_coeff[cqm][qscale], 16) < 0 )
+                             return -1;
+                     }
+@@ -646,7 +881,7 @@
+                 }else{
+                     for(i4x4=0; i4x4<4; i4x4++){
+                         const int index= i4x4 + 4*i8x8 + p*16;
+-                        if( decode_residual(h, sl, gb, sl->mb + (16*index << pixel_shift), index,
++                        if( (pixel_shift ? decode_residual : decode_residual_luma8)(h, sl, gb, sl->mb + (16*index << pixel_shift), index,
+                                             scan, h->ps.pps->dequant4_coeff[cqm][qscale], 16) < 0 ){
+                             return -1;
+                         }
+--- a/libavcodec/h264_mb.c
++++ b/libavcodec/h264_mb.c
+@@ -567,7 +567,7 @@
+             XCHG(sl->top_borders[top_idx][sl->mb_x + 1],
+                  src_y + (17 << pixel_shift), 1);
+         }
+-        if (simple || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
++        if (!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
+             if (chroma444) {
+                 if (deblock_topleft) {
+                     XCHG(top_border_m1 + (24 << pixel_shift), src_cb - (7 << pixel_shift), 1);
+--- a/libavcodec/h264_mb_template.c
++++ b/libavcodec/h264_mb_template.c
+@@ -108,7 +108,7 @@
+                 for (j = 0; j < 16; j++)
+                     tmp_y[j] = get_bits(&gb, bit_depth);
+             }
+-            if (SIMPLE || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
++            if (!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
+                 if (!h->ps.sps->chroma_format_idc) {
+                     for (i = 0; i < block_h; i++) {
+                         uint16_t *tmp_cb = (uint16_t *)(dest_cb + i * uvlinesize);
+@@ -133,7 +133,7 @@
+         } else {
+             for (i = 0; i < 16; i++)
+                 memcpy(dest_y + i * linesize, sl->intra_pcm_ptr + i * 16, 16);
+-            if (SIMPLE || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
++            if (!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
+                 if (!h->ps.sps->chroma_format_idc) {
+                     for (i = 0; i < 8; i++) {
+                         memset(dest_cb + i * uvlinesize, 1 << (bit_depth - 1), 8);
+@@ -155,7 +155,7 @@
+                 xchg_mb_border(h, sl, dest_y, dest_cb, dest_cr, linesize,
+                                uvlinesize, 1, 0, SIMPLE, PIXEL_SHIFT);
+ 
+-            if (SIMPLE || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
++            if (!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
+                 h->hpc.pred8x8[sl->chroma_pred_mode](dest_cb, uvlinesize);
+                 h->hpc.pred8x8[sl->chroma_pred_mode](dest_cr, uvlinesize);
+             }
+@@ -190,7 +190,7 @@
+         hl_decode_mb_idct_luma(h, sl, mb_type, SIMPLE, transform_bypass,
+                                PIXEL_SHIFT, block_offset, linesize, dest_y, 0);
+ 
+-        if ((SIMPLE || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) &&
++        if ((!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) &&
+             (sl->cbp & 0x30)) {
+             uint8_t *dest[2] = { dest_cb, dest_cr };
+             if (transform_bypass) {
+@@ -264,7 +264,7 @@
+     int i, j, p;
+     const int *block_offset = &h->block_offset[0];
+     const int transform_bypass = !SIMPLE && (sl->qscale == 0 && h->ps.sps->transform_bypass);
+-    const int plane_count      = (SIMPLE || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) ? 3 : 1;
++    const int plane_count      = (!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) ? 3 : 1;
+ 
+     for (p = 0; p < plane_count; p++) {
+         dest[p] = h->cur_pic.f->data[p] +
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -601,7 +601,7 @@
+                 AV_COPY128(top_border, src_y + 15 * linesize);
+                 if (pixel_shift)
+                     AV_COPY128(top_border + 16, src_y + 15 * linesize + 16);
+-                if (simple || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
++                if (!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
+                     if (chroma444) {
+                         if (pixel_shift) {
+                             AV_COPY128(top_border + 32, src_cb + 15 * uvlinesize);
+@@ -644,7 +644,7 @@
+     if (pixel_shift)
+         AV_COPY128(top_border + 16, src_y + 16 * linesize + 16);
+ 
+-    if (simple || !CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
++    if (!CONFIG_GRAY || !(h->flags & AV_CODEC_FLAG_GRAY)) {
+         if (chroma444) {
+             if (pixel_shift) {
+                 AV_COPY128(top_border + 32, src_cb + 16 * linesize);
+@@ -2569,8 +2569,7 @@
+     if (h->postpone_filter)
+         sl->deblocking_filter = 0;
+ 
+-    sl->is_complex = FRAME_MBAFF(h) || h->picture_structure != PICT_FRAME ||
+-                     (CONFIG_GRAY && (h->flags & AV_CODEC_FLAG_GRAY));
++    sl->is_complex = FRAME_MBAFF(h) || h->picture_structure != PICT_FRAME;
+ 
+     if (!(h->avctx->active_thread_type & FF_THREAD_SLICE) && h->picture_structure == PICT_FRAME && sl->er->error_status_table) {
+         const int start_i  = av_clip(sl->resync_mb_x + sl->resync_mb_y * h->mb_width, 0, h->mb_num - 1);

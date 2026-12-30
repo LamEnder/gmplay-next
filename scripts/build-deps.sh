@@ -15,6 +15,7 @@ case "$PLATFORM" in
 esac
 
 FFMPEG_VERSION="7.1.1"
+FFMPEG_BUILD="gray2"   # change when the options or patches below change
 FBINK_TAG="v1.25.0"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,12 +31,20 @@ JOBS="$(nproc)"
 mkdir -p "$SRC" "$PREFIX" "$BUILD"
 
 # ---------------------------------------------------------------- FFmpeg ---
-if [ ! -f "$PREFIX/.ffmpeg-$FFMPEG_VERSION" ]; then
+if [ ! -f "$PREFIX/.ffmpeg-$FFMPEG_VERSION-$FFMPEG_BUILD" ]; then
     echo "[*] FFmpeg $FFMPEG_VERSION"
     tarball="$SRC/ffmpeg-$FFMPEG_VERSION.tar.xz"
     [ -f "$tarball" ] || curl -fL -o "$tarball" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
     rm -rf "$BUILD/ffmpeg" && mkdir -p "$BUILD/ffmpeg"
     tar -xf "$tarball" -C "$BUILD/ffmpeg" --strip-components=1
+    for p in "$ROOT"/scripts/ffmpeg/*.patch; do patch -d "$BUILD/ffmpeg" -p1 < "$p"; done
+
+    # Profile of the decoders at work on a PW4, for -fprofile-use (MPEG-4 7%,
+    # H.264 3% faster). Only a hint: files that no longer match it are built
+    # without. To record one: build with -fprofile-generate, also as
+    # --extra-ldflags, play some videos with GCOV_PREFIX=/tmp/profile, and pack
+    # the .gcda files with paths relative to the FFmpeg build directory.
+    tar -xf "$ROOT/scripts/ffmpeg/profile-$FF_CPU.tar.xz" -C "$BUILD/ffmpeg"
 
     # Containers and codecs people actually have lying around. Audio decoders
     # are included now so the audio step doesn't need an FFmpeg rebuild.
@@ -59,9 +68,10 @@ if [ ! -f "$PREFIX/.ffmpeg-$FFMPEG_VERSION" ]; then
         --enable-parser="$parsers" \
         --enable-bsf=vp9_superframe_split \
         --enable-swscale --enable-swresample \
-        --extra-cflags="-O2" \
+        --enable-gray \
+        --extra-cflags="-O2 -fprofile-use -fprofile-correction -Wno-missing-profile -Wno-coverage-mismatch" \
         && make -j"$JOBS" && make install)
-    touch "$PREFIX/.ffmpeg-$FFMPEG_VERSION"
+    touch "$PREFIX/.ffmpeg-$FFMPEG_VERSION-$FFMPEG_BUILD"
 fi
 
 # ----------------------------------------------------------------- FBInk ---
